@@ -1,0 +1,46 @@
+"""RedCore-8 ISA reference model and assembler."""
+
+from circuits.cpu8.sw.asm import AssemblyError, assemble, disassemble, disassemble_word
+from circuits.cpu8.sw.isa import (
+    ALU_BY_OPCODE_FUNC,
+    ALU_MNEMONICS,
+    Cpu8ReferenceModel,
+    Cpu8Snapshot,
+    DecodedInst,
+    Opcode,
+    decode_inst,
+    encode_alu,
+    encode_halt,
+    encode_i6,
+    encode_out,
+    encode_s6,
+    encode_u8,
+    eval_alu8,
+    sext6,
+    to_signed6,
+    to_signed8,
+)
+
+__all__ = [
+    "ALU_BY_OPCODE_FUNC",
+    "ALU_MNEMONICS",
+    "AssemblyError",
+    "Cpu8ReferenceModel",
+    "Cpu8Snapshot",
+    "DecodedInst",
+    "Opcode",
+    "assemble",
+    "decode_inst",
+    "disassemble",
+    "disassemble_word",
+    "encode_alu",
+    "encode_halt",
+    "encode_i6",
+    "encode_out",
+    "encode_s6",
+    "encode_u8",
+    "eval_alu8",
+    "sext6",
+    "to_signed6",
+    "to_signed8",
+]

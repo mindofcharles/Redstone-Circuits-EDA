@@ -1,0 +1,354 @@
+"""Software unit tests for RedCore-8 ISA, assembler, control unit, and 3D Redstone CPU."""
+
+from __future__ import annotations
+
+import unittest
+
+from circuits.cpu8 import (
+    AssemblyError,
+    Cpu8ReferenceModel,
+    Cpu8Runner,
+    Opcode,
+    assemble,
+    build_clocked_cpu8,
+    build_cpu8_control,
+    decode_inst,
+    disassemble,
+)
+from rsceda.hdl.harness import CircuitHarness
+
+
+def _expected_control(op_int: int, func: int, zero: int, res0: int, rst: int) -> dict[str, int]:
+    op = Opcode(op_int)
+    is_alu = op in (Opcode.ALU0, Opcode.ALU1)
+    rf_we = int(
+        op in (Opcode.ALU0, Opcode.ALU1, Opcode.LDI, Opcode.ADDI, Opcode.LD, Opcode.JAL, Opcode.JALR)
+        and not rst
+    )
+    ram_we = int(op is Opcode.ST and not rst)
+    out_we = int(op is Opcode.OUT and not rst)
+    pc_we = int(op is not Opcode.HALT)
+    halted = int(op is Opcode.HALT)
+    alu_b_sel = 1 if op in (Opcode.ADDI, Opcode.LD, Opcode.JALR) else (2 if op is Opcode.ST else 0)
+    wb_sel = (
+        1
+        if op is Opcode.LD
+        else (2 if op is Opcode.LDI else (3 if op in (Opcode.JAL, Opcode.JALR) else 0))
+    )
+    if is_alu:
+        alu_op = ((int(op) & 1) << 3) | func
+    elif op in (Opcode.BEQ, Opcode.BNE):
+        alu_op = 8
+    elif op in (Opcode.BLT, Opcode.BGE):
+        alu_op = 2
+    elif op is Opcode.BLTU:
+        alu_op = 3
+    else:
+        alu_op = 0
+
+    branch_taken = (
+        (op is Opcode.BEQ and zero)
+        or (op is Opcode.BNE and not zero)
+        or (op in (Opcode.BLT, Opcode.BLTU) and res0)
+        or (op is Opcode.BGE and not res0)
+    )
+    npc_sel = (2 if op in (Opcode.JAL, Opcode.JALR) else 0) | (
+        1 if (branch_taken or op is Opcode.JALR) else 0
+    )
+    return {
+        "rf_we": rf_we,
+        "ram_we": ram_we,
+        "out_we": out_we,
+        "pc_we": pc_we,
+        "halted": halted,
+        "alu_b_sel": alu_b_sel,
+        "wb_sel": wb_sel,
+        "alu_op": alu_op,
+        "next_pc_sel": npc_sel,
+    }
+
+
+class TestCpu8IsaAndAssembler(unittest.TestCase):
+    def test_assemble_disassemble_and_pseudo_instructions(self) -> None:
+        src = """
+            ; Test all instruction forms and aliases
+        start:
+            NOP
+            LDI R1, 0x2A
+            MOV R2, R1
+            ADDI R3, R2, -5
+            ADD R4, R1, R3
+            SUB R5, R4, R2
+            SRA R5, R5, R1
+            ST [SP + 2], R4
+            LD R1, 2(SP)
+            BEQ R1, R4, done
+            BGT R1, ZERO, start
+            BLE R2, R3, done
+            CALL subr
+            JMP done
+        subr:
+            OUT RA
+            RET
+        done:
+            HALT
+        """
+        words = assemble(src)
+        self.assertEqual(len(words), 17)
+        self.assertEqual(words[0], 0x0000)  # NOP = ADD R0, R0, R0
+        self.assertEqual(decode_inst(words[1]).opcode, Opcode.LDI)
+        self.assertEqual(decode_inst(words[1]).imm8, 0x2A)
+        self.assertEqual(decode_inst(words[3]).imm_i_s, -5)
+        self.assertEqual(decode_inst(words[-1]).opcode, Opcode.HALT)
+
+        listing = disassemble(words)
+        self.assertIn("LDI R1, 42", listing)
+        self.assertIn("ST [R7 + 2], R4", listing)
+        self.assertIn("LD R1, [R7 + 2]", listing)
+        self.assertIn("HALT", listing)
+
+    def test_assembler_error_handling(self) -> None:
+        with self.assertRaises(AssemblyError):
+            assemble("LDI R8, 1")
+        with self.assertRaises(AssemblyError):
+            assemble("ADDI R1, R1, 40")
+        with self.assertRaises(AssemblyError):
+            assemble("dup:\nNOP\ndup:\nHALT")
+        with self.assertRaises(AssemblyError):
+            assemble("UNKNOWN R1, R2")
+
+    def test_reference_model_recursive_sum(self) -> None:
+        # Compute sum(1..6) = 21 recursively using software stack SP (R7) in RAM.
+        src = """
+            LDI SP, 15
+            LDI R1, 6
+            CALL sum_rec
+            OUT R2
+            HALT
+        sum_rec:
+            BNE R1, ZERO, rec_body
+            LDI R2, 0
+            RET
+        rec_body:
+            ADDI SP, SP, -2
+            ST [SP + 0], RA
+            ST [SP + 1], R1
+            ADDI R1, R1, -1
+            CALL sum_rec
+            LD R1, [SP + 1]
+            LD RA, [SP + 0]
+            ADDI SP, SP, 2
+            ADD R2, R2, R1
+            RET
+        """
+        ref = Cpu8ReferenceModel(assemble(src), ram_words=16)
+        ref.run(max_cycles=300)
+        self.assertTrue(ref.halted)
+        self.assertEqual(ref.io_history, [21])
+
+
+class TestCpu8ControlUnit(unittest.TestCase):
+    def test_control_unit_all_opcodes_and_crosstalk(self) -> None:
+        ctrl = build_cpu8_control()
+        tb = CircuitHarness.for_module(ctrl, verify_crosstalk=True)
+        vectors = []
+        for op in range(16):
+            funcs = (0, 5, 7) if op in (0, 1) else (0, 7)
+            for func in funcs:
+                for zero in (0, 1):
+                    for res0 in (0, 1):
+                        for rst in (0, 1):
+                            vectors.append(
+                                (
+                                    {
+                                        "opcode": op,
+                                        "func": func,
+                                        "alu_zero": zero,
+                                        "alu_res0": res0,
+                                        "rst": rst,
+                                    },
+                                    _expected_control(op, func, zero, res0, rst),
+                                )
+                            )
+        tb.verify_vectors(vectors, max_gt=500)
+
+
+class TestRedCore8Hardware(unittest.TestCase):
+    def test_alu_branches_r0_immutability_reset_and_crosstalk(self) -> None:
+        """Full 3D CPU crosstalk check + ALU ops, signed/unsigned branches, R0=0, and reset."""
+        src = """
+            ; Verify R0 ignores writes
+            LDI R0, 0xFF
+            ADD R1, R0, R0
+            BNE R1, R0, fail
+
+            ; Arithmetic, bitwise, shifts, comparisons
+            LDI R1, 0xF0        ; -16 signed, 240 unsigned
+            LDI R2, 3
+            SRA R3, R1, R2      ; 0xFE (-2)
+            SRL R4, R1, R2      ; 0x1E (30)
+            SLL R5, R2, R2      ; 24
+            SUB R5, R4, R5      ; 30 - 24 = 6
+            XOR R5, R5, R2      ; 6 ^ 3 = 5
+            OR  R5, R5, R2      ; 5 | 3 = 7
+            AND R5, R5, R4      ; 7 & 30 = 6
+
+            ; Signed vs unsigned branch check: R3 (-2 / 254) vs R2 (+3 / 3)
+            BLT  R3, R2, signed_ok
+            JMP  fail
+        signed_ok:
+            BLTU R3, R2, fail       ; 254 < 3 is FALSE
+            BGE  R2, R3, branch_ok  ; +3 >= -2 is TRUE
+            JMP  fail
+        branch_ok:
+            BEQ  R5, R5, ok
+        fail:
+            LDI R5, 0xEE
+            OUT R5
+            HALT
+        ok:
+            OUT R5
+            HALT
+        """
+        runner = Cpu8Runner(src, ram_words=8, verify_crosstalk=True)
+        res = runner.run_until_halt(max_cycles=60, verify_against_ref=True)
+        self.assertTrue(res.halted)
+        self.assertEqual(res.io_outputs, (6,))
+        self.assertEqual(res.final_io_out, 6)
+
+        # Verify HALT stays frozen on additional clocks.
+        runner.step_cycle(verify_against_ref=True)
+        self.assertTrue(runner.halted)
+        self.assertEqual(runner.pc, res.final_pc)
+
+        # Verify synchronous reset recovers cleanly from HALT back to PC=0 and re-runs!
+        runner.reset()
+        self.assertEqual(runner.pc, 0)
+        self.assertEqual(runner.io_out, 0)
+        self.assertFalse(runner.halted)
+        res2 = runner.run_until_halt(max_cycles=60, verify_against_ref=True)
+        self.assertTrue(res2.halted)
+        self.assertEqual(res2.final_io_out, 6)
+
+    def test_fibonacci_sequence_on_3d_redstone_cpu(self) -> None:
+        """Execute a real Fibonacci loop and verify all 12 outputs cycle-by-cycle."""
+        src = """
+            LDI R1, 1       ; a = 1
+            LDI R2, 1       ; b = 1
+            LDI R3, 12      ; emit 12 Fibonacci numbers
+        loop:
+            OUT R1
+            ADD R4, R1, R2  ; next = a + b
+            MOV R1, R2
+            MOV R2, R4
+            ADDI R3, R3, -1
+            BNE R3, R0, loop
+            HALT
+        """
+        runner = Cpu8Runner(src, ram_words=8, verify_crosstalk=False)
+        res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
+        self.assertTrue(res.halted)
+        self.assertEqual(
+            res.io_outputs,
+            (1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144),
+        )
+
+    def test_ram_indirect_pointer_array_sum(self) -> None:
+        """Write [10, 20, 30, 40, 50] into RAM via pointer loop, then sum back via LD."""
+        src = """
+            ; Store 5 elements at RAM[2..6]
+            LDI R1, 2       ; ptr = 2
+            LDI R2, 10      ; val = 10
+            LDI R3, 5       ; count = 5
+        store_loop:
+            ST  [R1 + 0], R2
+            ADDI R1, R1, 1
+            ADDI R2, R2, 10
+            ADDI R3, R3, -1
+            BNE R3, R0, store_loop
+
+            ; Sum RAM[2..6] using indirect load
+            LDI R1, 2       ; ptr = 2
+            LDI R3, 5       ; count = 5
+            LDI R4, 0       ; sum = 0
+        load_loop:
+            LD  R5, [R1 + 0]
+            ADD R4, R4, R5
+            ADDI R1, R1, 1
+            ADDI R3, R3, -1
+            BNE R3, R0, load_loop
+
+            OUT R4
+            HALT
+        """
+        runner = Cpu8Runner(src, ram_words=16, verify_crosstalk=False)
+        res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
+        self.assertTrue(res.halted)
+        self.assertEqual(res.io_outputs, (150,))
+
+    def test_nested_subroutine_calls_with_ram_stack(self) -> None:
+        """Verify JAL/JALR nested subroutine calls with RA saved/restored on a RAM stack."""
+        # main calls double_mul(7, 9) which saves RA on SP stack, calls mul(7, 9)=63,
+        # doubles it to 126, restores RA, and returns to main!
+        src = """
+            LDI SP, 15
+            LDI R1, 7
+            LDI R2, 9
+            CALL double_mul
+            OUT R3
+            HALT
+
+        double_mul:
+            ADDI SP, SP, -1
+            ST  [SP + 0], RA
+            CALL mul
+            ADD R3, R3, R3  ; 2 * (R1 * R2)
+            LD  RA, [SP + 0]
+            ADDI SP, SP, 1
+            RET
+
+        mul:
+            ; R3 = R1 * R2 (loop addition)
+            LDI R3, 0
+            MOV R4, R2
+        mul_loop:
+            BEQ R4, R0, mul_done
+            ADD R3, R3, R1
+            ADDI R4, R4, -1
+            JMP mul_loop
+        mul_done:
+            RET
+        """
+        runner = Cpu8Runner(src, ram_words=16, verify_crosstalk=False)
+        res = runner.run_until_halt(max_cycles=150, verify_against_ref=True)
+        self.assertTrue(res.halted)
+        self.assertEqual(res.io_outputs, (126,))
+
+    def test_autonomous_clock_generator_execution(self) -> None:
+        """Attach a real 3D Redstone ClockGenerator and let RedCore-8 self-clock to HALT."""
+        src = """
+            LDI R1, 21
+            ST  [R0 + 3], R1
+            LD  R2, [R0 + 3]
+            ADD R3, R1, R2
+            OUT R3
+            HALT
+        """
+        hp = 1500
+        top, _ = build_clocked_cpu8(src, half_period_rt=hp, ram_words=8)
+        tb = CircuitHarness.for_module(top, validate=True, verify_crosstalk=False)
+        tb.write("rst", 0)
+        tb.write("enable", 1)
+
+        for _ in range(10):
+            tb.step_rt(hp * 2)
+            if tb.read("halted"):
+                break
+
+        self.assertEqual(tb.read("halted"), 1)
+        self.assertEqual(tb.read("io_out"), 42)
+        self.assertEqual(tb.read("pc"), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

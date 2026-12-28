@@ -1,0 +1,77 @@
+# RedCore-8 Instruction Set and Microarchitecture Specification
+
+This document specifies the instruction set architecture, binary encoding, datapath organization, and timing behavior of `RedCore-8`, an eight-bit processor implemented in three-dimensional Minecraft Redstone.
+
+`RedCore-8` uses a single-cycle Harvard RISC microarchitecture with register conventions, bitfield layouts, and arithmetic encoding aligned with single-cycle thirty-two-bit `RV32I`.
+
+## Architectural State
+
+The processor exposes the following architectural state elements.
+
+- **Program Counter (`PC`)**: An eight-bit register indexing up to `256` instructions in instruction memory, reset synchronously to `0x00`.
+- **General-Purpose Registers (`R0` through `R7`)**: Eight eight-bit registers with `R0` hardwired to zero; writes targeting `R0` are ignored and reads from `R0` always return `0x00`.
+- **Instruction Memory (`ROM`)**: Read-only sixteen-bit-wide instruction store addressed by the low bits of `PC`.
+- **Data Memory (`RAM`)**: Read/write eight-bit-wide static memory addressed by the low bits of the Arithmetic Logic Unit (ALU) effective address, supporting direct and register-indirect addressing.
+- **Output Register (`OUT`)**: An eight-bit synchronous register driving the external `io_out` port whenever an `OUT` instruction executes, reset synchronously to `0x00`.
+- **Halt Flag (`halted`)**: A combinational output asserted when the current instruction is `HALT`, freezing `PC` and suppressing all state writes until synchronous reset.
+
+Software assembly conventions designate `R6` (`RA`) as the subroutine return-address register and `R7` (`SP`) as the stack pointer, although the hardware treats `R1` through `R7` identically.
+
+## Instruction Encoding
+
+Every instruction is a fixed-width sixteen-bit word (`inst[15:0]`).
+
+Register address fields never move across instruction formats so the register file read and write ports connect directly without address multiplexers.
+
+- `opcode = inst[15:12]` selects the primary instruction class.
+- `rd = inst[11:9]` selects the destination register (`waddr`).
+- `rs1 = inst[8:6]` selects the first source register (`raddr1`).
+- `rs2 = inst[5:3]` selects the second source register (`raddr2`).
+- `func = inst[2:0]` selects the low three bits of the four-bit `AluOp` code for register-register ALU instructions.
+- `imm8 = inst[7:0]` provides an unsigned eight-bit constant or jump target.
+- `imm_i = sext6(inst[5:0])` provides a sign-extended six-bit immediate in the range `-32` to `+31`.
+- `imm_s = sext6({inst[11:9], inst[2:0]})` provides a sign-extended six-bit split immediate in the range `-32` to `+31` for stores and branches, keeping `rs1` and `rs2` in fixed positions.
+
+## Opcode Table
+
+| Opcode | Mnemonic | Format | Operation |
+| :--- | :--- | :--- | :--- |
+| `0x0` | `ALU0` | `rd, rs1, rs2, func` | `R[rd] = alu(R[rs1], R[rs2], {0, func})` (`ADD=0, SLL=1, SLT=2, SLTU=3, XOR=4, SRL=5, OR=6, AND=7`) |
+| `0x1` | `ALU1` | `rd, rs1, rs2, func` | `R[rd] = alu(R[rs1], R[rs2], {1, func})` (`SUB=0`, `SRA=5`) |
+| `0x2` | `LDI` | `rd, imm8` | `R[rd] = imm8` |
+| `0x3` | `ADDI` | `rd, rs1, imm_i` | `R[rd] = (R[rs1] + imm_i) & 0xFF` |
+| `0x4` | `LD` | `rd, [rs1 + imm_i]` | `R[rd] = RAM[(R[rs1] + imm_i) & (ram_words - 1)]` |
+| `0x5` | `ST` | `[rs1 + imm_s], rs2` | `RAM[(R[rs1] + imm_s) & (ram_words - 1)] = R[rs2]` |
+| `0x6` | `BEQ` | `rs1, rs2, imm_s` | If `R[rs1] == R[rs2]`, `PC = (PC + imm_s) & 0xFF` |
+| `0x7` | `BNE` | `rs1, rs2, imm_s` | If `R[rs1] != R[rs2]`, `PC = (PC + imm_s) & 0xFF` |
+| `0x8` | `BLT` | `rs1, rs2, imm_s` | If `signed(R[rs1]) < signed(R[rs2])`, `PC = (PC + imm_s) & 0xFF` |
+| `0x9` | `BLTU` | `rs1, rs2, imm_s` | If `unsigned(R[rs1]) < unsigned(R[rs2])`, `PC = (PC + imm_s) & 0xFF` |
+| `0xA` | `BGE` | `rs1, rs2, imm_s` | If `signed(R[rs1]) >= signed(R[rs2])`, `PC = (PC + imm_s) & 0xFF` |
+| `0xB` | `JAL` | `rd, imm8` | `R[rd] = (PC + 1) & 0xFF; PC = imm8` |
+| `0xC` | `JALR` | `rd, rs1, imm_i` | `R[rd] = (PC + 1) & 0xFF; PC = (R[rs1] + imm_i) & 0xFF` |
+| `0xD` | `OUT` | `rs1` | `io_out = R[rs1]` |
+| `0xE` | Reserved | — | Treated as a no-operation |
+| `0xF` | `HALT` | — | Freeze `PC`, suppress all writes, and assert `halted = 1` |
+
+## Assembler Pseudo-Instructions
+
+The two-pass assembler in `circuits.cpu8.sw.asm` (re-exported from `circuits.cpu8`) expands common pseudo-instructions into canonical encodings.
+
+- `NOP` expands to `ADD R0, R0, R0` (`0x0000`).
+- `MOV rd, rs` expands to `ADDI rd, rs, 0`.
+- `JMP label` expands to `JAL R0, label`.
+- `CALL label` expands to `JAL R6, label`.
+- `RET` expands to `JALR R0, R6, 0`.
+- `BGT rs1, rs2, label` expands to `BLT rs2, rs1, label`.
+- `BLE rs1, rs2, label` expands to `BGE rs2, rs1, label`.
+
+## Single-Cycle Timing and Instruction Latch Barrier
+
+All storage arrays (`Register`, `RegisterFile`, and `RAM`) use rising-edge master-slave flip-flops with clock gating (`word_clk = clk AND we AND select`).
+
+To prevent write-path glitches in a single-cycle datapath without extra pipeline stages, a sixteen-bit active-high-lock repeater latch bank (`IR_latch`) is placed after the `ROM` output and locks whenever `clk == 1`.
+
+- During the clock low phase (`clk == 0`), `IR_latch` is transparent and combinational signals propagate from `ROM` through decode, register read, ALU, RAM read, writeback selection, and next-PC selection until every flip-flop data input stabilizes.
+- On the clock rising edge (`clk: 0 -> 1`), `IR_latch` locks within two Redstone ticks, before the updated `PC` value traverses `ROM`, holding the decoded instruction, destination address, and write-enable lines stable for the entire high phase while `PC`, `RegisterFile`, `RAM`, and `OUT` commit their updates.
+- On the clock falling edge (`clk: 1 -> 0`), clock-gated write clocks drop immediately before `IR_latch` reopens to fetch the next instruction.
+- Asserting synchronous reset (`rst == 1`) on a rising clock edge resets `PC` and `OUT` to `0x00` and suppresses `rf_we` and `ram_we` so reset never corrupts registers or data memory, even when recovering from `HALT`.

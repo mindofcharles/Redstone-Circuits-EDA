@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+
+[project]
+name = "redstone-circuits-eda"
+version = "0.1.0"
+description = "Minecraft Java Edition Redstone simulator, EDA synthesis compiler, and processor library"
+readme = "README.md"
+requires-python = ">=3.11"
+
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
+
+authors = [
+    { name = "mindofcharles" }
+]
+
+[project.scripts]
+rsceda-export = "cli.export:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["rsceda*", "circuits*", "cli*"]
+
+dependencies = []

@@ -1,0 +1,50 @@
+"""Modular 3D Redstone hardware description, routing, backplane, and verification framework."""
+
+from rsceda.hdl.backplane import BackplaneNet, BackplaneRouter
+from rsceda.hdl.harness import (
+    CircuitHarness,
+    WaveformRecorder,
+    render_layer_ascii,
+)
+from rsceda.hdl.module import (
+    Bus,
+    CollisionError,
+    CrosstalkError,
+    CrosstalkIssue,
+    Module,
+    PlacedInstance,
+    Port,
+    PortDirection,
+)
+from rsceda.hdl.routing import (
+    RouteResult,
+    place_glass_ladder,
+    place_staircase,
+    place_torch_tower,
+    route_bus,
+    route_manhattan,
+    route_straight,
+)
+
+__all__ = [
+    "BackplaneNet",
+    "BackplaneRouter",
+    "Bus",
+    "CircuitHarness",
+    "CollisionError",
+    "CrosstalkError",
+    "CrosstalkIssue",
+    "Module",
+    "PlacedInstance",
+    "Port",
+    "PortDirection",
+    "RouteResult",
+    "WaveformRecorder",
+    "place_glass_ladder",
+    "place_staircase",
+    "place_torch_tower",
+    "render_layer_ascii",
+    "route_bus",
+    "route_manhattan",
+    "route_straight",
+]
