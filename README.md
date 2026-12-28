@@ -241,9 +241,18 @@ Generate a Minecraft Java Edition `1.21.1` Anvil save directory and copy it into
 ./venv/bin/python -m cli.export rv32i --c-file path/to/program.c --out ./exports/RSCEDA_CustomC
 ```
 
-See [docs/minecraft_export.md](docs/minecraft_export.md) for all command-line flags and options.
+See [docs/minecraft_export.md](docs/minecraft_export.md) for all command-line flags and options, and [docs/user/README.md](docs/user/README.md) for step-by-step guides on building custom circuits and programs.
 
 ## Documentation
+
+### User Guides
+
+- [docs/user/README.md](docs/user/README.md) — Workflow selection and entry points for custom designs.
+- [docs/user/quickstart_eda.md](docs/user/quickstart_eda.md) — Automated three-dimensional synthesis from a structural `Netlist` to a Minecraft world save.
+- [docs/user/hdl_and_verification.md](docs/user/hdl_and_verification.md) — Hierarchical `Module` construction, `CircuitHarness` verification, waveforms, custom `StdCell` definitions, and diagnostics.
+- [docs/user/custom_programs.md](docs/user/custom_programs.md) — Writing, verifying, and exporting custom assembly and bare-metal C programs for `RedCore-8` and `RV32I`.
+
+### Reference Specifications
 
 - [docs/architecture.md](docs/architecture.md) — Repository layering, static signal-graph compilation, C17 tick engine, and coordinate conventions.
 - [docs/redstone_spec.md](docs/redstone_spec.md) — Deterministic Minecraft Java Edition Redstone subset specification.
