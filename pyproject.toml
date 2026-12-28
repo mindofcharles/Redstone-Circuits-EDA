@@ -17,11 +17,13 @@ authors = [
     { name = "mindofcharles" }
 ]
 
+dependencies = []
+
+
 [project.scripts]
 rsceda-export = "cli.export:main"
+
 
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["rsceda*", "circuits*", "cli*"]
-
-dependencies = []
