@@ -242,8 +242,14 @@ def wire_rv32i_control_gating(
         m.set_block((xd - 1, -1, z_h + 2), Block.solid(), allow_shared_solid=True)
         m.set_block((xd - 1, 0, z_h + 2), Block.repeater(Direction.EAST, delay=1), net=bar_net)
         m.allow_net_coupling(bar_net, dst_net)
-        # Ensure dst column at (xd, 0, z_h + 2) is DUST (not a repeater!)
+        # Ensure dst column at (xd, 0, z_h + 2) is DUST and refresh immediately at z_h + 3.
         m.set_block((xd, 0, z_h + 2), Block.dust(), net=dst_net, allow_overwrite=True)
+        m.set_block(
+            (xd, 0, z_h + 3),
+            Block.repeater(Direction.SOUTH, delay=1),
+            net=dst_net,
+            allow_overwrite=True,
+        )
 
     merge_over_into(["f3_rom_3"], "f3_rom_0", z_m_op0, "m_alu_op0")
     merge_over_into(["f3_rom_4"], "f3_rom_1", z_m_op1, "m_alu_op1")

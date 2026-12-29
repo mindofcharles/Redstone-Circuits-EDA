@@ -13,6 +13,19 @@ from rsceda.hdl.floorplan_drops import (
     drop_south_input,
     place_descent_along_z,
 )
+from rsceda.hdl.floorplan_north import (
+    OverpassJogAllocator,
+    alloc_north_module_pins,
+    drop_north_input,
+    drop_north_side_input_along_z,
+    find_low_congestion_x,
+    place_descent_north_along_z,
+    place_in_north_slot,
+)
+from rsceda.hdl.floorplan_returns import (
+    route_stacked_north_return,
+    route_stacked_return,
+)
 from rsceda.hdl.module import Module, PlacedInstance
 from rsceda.hdl.routing import route_straight
 from rsceda.sim.types import Block, Direction, Vec3
@@ -151,14 +164,23 @@ def route_planar_l_return(
 
 
 __all__ = [
+    "OverpassJogAllocator",
+    "alloc_north_module_pins",
     "allow_pin",
     "climb_south_high_input",
     "descent_plan",
     "drop_and_turn_south_input",
+    "drop_north_input",
+    "drop_north_side_input_along_z",
     "drop_side_input_along_x",
     "drop_side_input_along_z",
     "drop_south_input",
+    "find_low_congestion_x",
     "place_descent_along_z",
+    "place_descent_north_along_z",
+    "place_in_north_slot",
     "place_in_slot",
     "route_planar_l_return",
+    "route_stacked_north_return",
+    "route_stacked_return",
 ]

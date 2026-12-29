@@ -40,6 +40,10 @@ from circuits.lib.mux import (
     build_decoder,
     build_mux2,
 )
+from circuits.lib.mux_tree import (
+    build_bus_mux3,
+    build_bus_mux4,
+)
 
 __all__ = [
     "AluOp",
@@ -53,6 +57,8 @@ __all__ = [
     "build_buffer",
     "build_bus_mux",
     "build_bus_mux2",
+    "build_bus_mux3",
+    "build_bus_mux4",
     "build_clock_generator",
     "build_compact_3d_alu",
     "build_compact_shifter_3d",

@@ -6,6 +6,7 @@ from circuits.cpu8.hw.context import Cpu8BuildCtx
 from circuits.cpu8.hw.control import build_cpu8_control
 from circuits.lib.arithmetic import build_ripple_carry_adder
 from circuits.lib.memory import build_register_file, build_rom
+from circuits.lib.mux_tree import build_bus_mux4
 from rsceda.hdl.floorplan import (
     allow_pin,
     drop_and_turn_south_input,
@@ -13,7 +14,7 @@ from rsceda.hdl.floorplan import (
     drop_side_input_along_z,
     drop_south_input,
     place_in_slot,
-    route_planar_l_return,
+    route_stacked_return,
 )
 from rsceda.hdl.routing import route_straight
 from rsceda.sim.types import Block, Direction, Vec3
@@ -41,7 +42,7 @@ def build_cpu8_frontend(
     # =========================================================================
     # 1. ROM (eff_rom_words x 16, col_pitch=6) + active-high-lock 16-bit IR_latch
     # =========================================================================
-    rom_unit = build_rom(padded_prog, width=16, col_pitch=6)
+    rom_unit = build_rom(padded_prog, width=16, col_pitch=4 if cfg.alu_unified_core else 6)
     rom_inst, rom_lo, rom_hi = place_in_slot(
         m, rom_unit, slot_x=ctx.cursor_x + col_clr + 4, target_min_z=Z_MOD, name="rom"
     )
@@ -116,15 +117,16 @@ def build_cpu8_frontend(
         ir_q_pins.append((Vec3(xb, 0, z_rom_out + 3), f"inst_{b}", q_net))
 
     # Return inst[0..15] up ROM's East corridor
-    rom_ret = route_planar_l_return(
+    rom_ret = route_stacked_return(
         m,
         pins=ir_q_pins,
         z_turn_base=z_rom_out + 6,
         x_ret_start=rom_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(rom_ret)
+    ctx.register_sources(rom_ret, side="south")
     # ROM addr inputs (pc[0..rom_ab-1])
     for b, p in enumerate(rom_inst.bus_positions("addr")):
         xd = bp.reserve_x(p.x)
@@ -180,15 +182,16 @@ def build_cpu8_frontend(
         (ctrl_inst.bus_positions("next_pc_sel")[0], "npc_sel_0", "ctrl.c20_pre"),
         (ctrl_inst.bus_positions("next_pc_sel")[1], "npc_sel_1", "ctrl.c10_pre"),
     ]
-    ctrl_ret = route_planar_l_return(
+    ctrl_ret = route_stacked_return(
         m,
         pins=ctrl_out_pins,
         z_turn_base=ctrl_hi.z + 6,
         x_ret_start=ctrl_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(ctrl_ret)
+    ctx.register_sources(ctrl_ret, side="south")
     halted_out_pos = ctrl_inst.port_pos("halted")
     ctx.cursor_x = ctrl_hi.x + 4 + len(ctrl_out_pins) * ret_pitch + 6
 
@@ -236,124 +239,140 @@ def build_cpu8_frontend(
     pc_out_pins = [
         (p, f"pc_{b}", f"pc.dff{b}.q") for b, p in enumerate(pc_inst.bus_positions("q"))
     ]
-    pc_ret = route_planar_l_return(
+    pc_ret = route_stacked_return(
         m,
         pins=pc_out_pins,
         z_turn_base=pc_hi.z + 6,
         x_ret_start=pc_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(pc_ret)
+    ctx.register_sources(pc_ret, side="south")
     pc_ext_positions = pc_inst.bus_positions("q")
     ctx.cursor_x = pc_hi.x + 4 + 8 * ret_pitch + 6
 
-    # =========================================================================
-    # 4. PC+1 Adder (8-bit, rot_cw=1, b=0, cin=REDSTONE_BLOCK)
-    # =========================================================================
-    adder8_unit = build_ripple_carry_adder(8, layout=cfg)
-    pc1_inst, pc1_lo, pc1_hi = place_in_slot(
-        m, adder8_unit, slot_x=ctx.cursor_x + col_clr, target_min_z=Z_MOD, rot_cw=1, name="pc1_add"
-    )
-    for b, p in enumerate(pc1_inst.bus_positions("a")):
-        xd = bp.reserve_x(p.x)
-        add_dest(f"pc_{b}", xd)
-        drop_south_input(
-            m,
-            x_dst=xd,
-            target=p,
-            net=f"bp_pc_{b}",
-            target_net=f"pc1_add.fa{b}.a_in",
-            early_z_offset=max(6, p.z - pc1_lo.z + 2),
-            y_bp=y_bp,
-        )
-    # Tie cin = constant 1 via REDSTONE_BLOCK directly North of cin REPEATER(SOUTH)
-    pc1_cin = pc1_inst.port_pos("cin")
-    m.set_block((pc1_cin.x, pc1_cin.y, pc1_cin.z - 1), Block.redstone_block(), net="pc1_const_one")
-    allow_pin(m, "pc1_const_one", pc1_cin)
-
-    pc1_ret = route_planar_l_return(
-        m,
-        pins=[(p, f"pc1_{b}", f"pc1_add.fa{b}.sum_out") for b, p in enumerate(pc1_inst.bus_positions("sum"))],
-        z_turn_base=pc1_hi.z + 6,
-        x_ret_start=pc1_hi.x + 4,
-        bp=bp,
-        pitch=ret_pitch,
-    )
-    sources.update(pc1_ret)
-    ctx.cursor_x = pc1_hi.x + 4 + 8 * ret_pitch + 6
-
-    # =========================================================================
-    # 5. PC+imm_s Branch Adder (8-bit, rot_cw=1)
-    # =========================================================================
     imm_s_nets = ["inst_0", "inst_1", "inst_2", "inst_9", "inst_10", "inst_11", "inst_11", "inst_11"]
     imm_i_nets = ["inst_0", "inst_1", "inst_2", "inst_3", "inst_4", "inst_5", "inst_5", "inst_5"]
     imm8_nets = [f"inst_{b}" for b in range(8)]
 
-    pcbr_inst, pcbr_lo, pcbr_hi = place_in_slot(
-        m, adder8_unit, slot_x=ctx.cursor_x + col_clr, target_min_z=Z_MOD, rot_cw=1, name="pcbr_add"
-    )
-    for b, (pa, pb) in enumerate(zip(pcbr_inst.bus_positions("a"), pcbr_inst.bus_positions("b"))):
-        xda = bp.reserve_x(pa.x + pair_bend)
-        xdb = bp.reserve_x(pb.x - pair_bend)
-        add_dest(f"pc_{b}", xda)
-        add_dest(imm_s_nets[b], xdb)
-        drop_south_input(
-            m,
-            x_dst=xda,
-            target=pa,
-            net=f"bp_pc_{b}",
-            target_net=f"pcbr_add.fa{b}.a_in",
-            early_z_offset=max(6, pa.z - pcbr_lo.z + 2),
-            y_bp=y_bp,
+    if not ctx.dual_sided:
+        # =========================================================================
+        # 4. PC+1 Adder (8-bit, rot_cw=1, b=0, cin=REDSTONE_BLOCK)
+        # =========================================================================
+        adder8_unit = build_ripple_carry_adder(8, layout=cfg)
+        pc1_inst, pc1_lo, pc1_hi = place_in_slot(
+            m, adder8_unit, slot_x=ctx.cursor_x + col_clr, target_min_z=Z_MOD, rot_cw=1, name="pc1_add"
         )
-        drop_south_input(
+        for b, p in enumerate(pc1_inst.bus_positions("a")):
+            xd = bp.reserve_x(p.x)
+            add_dest(f"pc_{b}", xd)
+            drop_south_input(
+                m,
+                x_dst=xd,
+                target=p,
+                net=f"bp_pc_{b}",
+                target_net=f"pc1_add.fa{b}.a_in",
+                early_z_offset=max(6, p.z - pc1_lo.z + 2),
+                y_bp=y_bp,
+            )
+        pc1_cin = pc1_inst.port_pos("cin")
+        m.set_block((pc1_cin.x, pc1_cin.y, pc1_cin.z - 1), Block.redstone_block(), net="pc1_const_one")
+        allow_pin(m, "pc1_const_one", pc1_cin)
+
+        pc1_ret = route_stacked_return(
             m,
-            x_dst=xdb,
-            target=pb,
-            net=f"bp_{imm_s_nets[b]}",
-            target_net=f"pcbr_add.fa{b}.b_in",
-            early_z_offset=max(6, pb.z - pcbr_lo.z + 2),
-            y_bp=y_bp,
+            pins=[(p, f"pc1_{b}", f"pc1_add.fa{b}.sum_out") for b, p in enumerate(pc1_inst.bus_positions("sum"))],
+            z_turn_base=pc1_hi.z + 6,
+            x_ret_start=pc1_hi.x + 4,
+            bp=bp,
+            pitch=ret_pitch,
+            num_decks=ctx.return_decks,
         )
-    pcbr_x_ret = pcbr_hi.x + (col_clr + 2 if pair_bend else 4)
-    pcbr_ret = route_planar_l_return(
-        m,
-        pins=[(p, f"pcbr_{b}", f"pcbr_add.fa{b}.sum_out") for b, p in enumerate(pcbr_inst.bus_positions("sum"))],
-        z_turn_base=pcbr_hi.z + 6,
-        x_ret_start=pcbr_x_ret,
-        bp=bp,
-        pitch=ret_pitch,
-    )
-    sources.update(pcbr_ret)
-    ctx.cursor_x = pcbr_x_ret + 8 * ret_pitch + 6
+        ctx.register_sources(pc1_ret, side="south")
+        ctx.cursor_x = pc1_hi.x + 4 + 8 * ret_pitch + 6
 
-    # Helper to place a rot_cw=1 BusMux2(8) cleanly in the next slot!
+        # =========================================================================
+        # 5. PC+imm_s Branch Adder (8-bit, rot_cw=1)
+        # =========================================================================
+        pcbr_inst, pcbr_lo, pcbr_hi = place_in_slot(
+            m, adder8_unit, slot_x=ctx.cursor_x + col_clr, target_min_z=Z_MOD, rot_cw=1, name="pcbr_add"
+        )
+        for b, (pa, pb) in enumerate(zip(pcbr_inst.bus_positions("a"), pcbr_inst.bus_positions("b"))):
+            xda = bp.reserve_x(pa.x + pair_bend)
+            xdb = bp.reserve_x(pb.x - pair_bend)
+            add_dest(f"pc_{b}", xda)
+            add_dest(imm_s_nets[b], xdb)
+            drop_south_input(
+                m,
+                x_dst=xda,
+                target=pa,
+                net=f"bp_pc_{b}",
+                target_net=f"pcbr_add.fa{b}.a_in",
+                early_z_offset=max(6, pa.z - pcbr_lo.z + 2),
+                y_bp=y_bp,
+            )
+            drop_south_input(
+                m,
+                x_dst=xdb,
+                target=pb,
+                net=f"bp_{imm_s_nets[b]}",
+                target_net=f"pcbr_add.fa{b}.b_in",
+                early_z_offset=max(6, pb.z - pcbr_lo.z + 2),
+                y_bp=y_bp,
+            )
+        pcbr_x_ret = pcbr_hi.x + (col_clr + 2 if pair_bend else 4)
+        pcbr_ret = route_stacked_return(
+            m,
+            pins=[(p, f"pcbr_{b}", f"pcbr_add.fa{b}.sum_out") for b, p in enumerate(pcbr_inst.bus_positions("sum"))],
+            z_turn_base=pcbr_hi.z + 6,
+            x_ret_start=pcbr_x_ret,
+            bp=bp,
+            pitch=ret_pitch,
+            num_decks=ctx.return_decks,
+        )
+        ctx.register_sources(pcbr_ret, side="south")
+        ctx.cursor_x = pcbr_x_ret + 8 * ret_pitch + 6
 
-    # =========================================================================
-    # 6. NextPC 4:1 Mux (3 x BusMux2(8)): 0=pc1, 1=pcbr, 2=imm8, 3=alu
-    # =========================================================================
-    ctx.place_mux2_8(
-        "npc_m01",
-        a_nets=[f"pc1_{b}" for b in range(8)],
-        b_nets=[f"pcbr_{b}" for b in range(8)],
-        sel_net="npc_sel_0",
-        out_prefix="npc01",
-    )
-    ctx.place_mux2_8(
-        "npc_m23",
-        a_nets=imm8_nets,
-        b_nets=[f"alu_{b}" for b in range(8)],
-        sel_net="npc_sel_0",
-        out_prefix="npc23",
-    )
-    ctx.place_mux2_8(
-        "npc_top",
-        a_nets=[f"npc01_{b}" for b in range(8)],
-        b_nets=[f"npc23_{b}" for b in range(8)],
-        sel_net="npc_sel_1",
-        out_prefix="next_pc",
-    )
+        # =========================================================================
+        # 6. NextPC 4:1 Mux: compact single bus_mux4(8) or spacious 3 x BusMux2(8)
+        # =========================================================================
+        if cfg.alu_unified_core:
+            ctx.place_mux_multi(
+                "npc_mux4",
+                unit=build_bus_mux4(8),
+                bus_nets=[
+                    ("a", [f"pc1_{b}" for b in range(8)]),
+                    ("b", [f"pcbr_{b}" for b in range(8)]),
+                    ("c", imm8_nets),
+                    ("d", [f"alu_{b}" for b in range(8)]),
+                ],
+                sel0_net="npc_sel_0",
+                sel1_net="npc_sel_1",
+                out_prefix="next_pc",
+            )
+        else:
+            ctx.place_mux2_8(
+                "npc_m01",
+                a_nets=[f"pc1_{b}" for b in range(8)],
+                b_nets=[f"pcbr_{b}" for b in range(8)],
+                sel_net="npc_sel_0",
+                out_prefix="npc01",
+            )
+            ctx.place_mux2_8(
+                "npc_m23",
+                a_nets=imm8_nets,
+                b_nets=[f"alu_{b}" for b in range(8)],
+                sel_net="npc_sel_0",
+                out_prefix="npc23",
+            )
+            ctx.place_mux2_8(
+                "npc_top",
+                a_nets=[f"npc01_{b}" for b in range(8)],
+                b_nets=[f"npc23_{b}" for b in range(8)],
+                sel_net="npc_sel_1",
+                out_prefix="next_pc",
+            )
 
     # =========================================================================
     # 7. RegisterFile (8x8, zero_reg=True)
@@ -440,27 +459,30 @@ def build_cpu8_frontend(
         y_bp=y_bp,
     )
 
-    # Return rdata1 (y = 1) first, then rdata2 (y = 9, flies over rdata1 L-bends before dropping!)
-    rf_rd1_ret = route_planar_l_return(
+    # Return rdata1 (y = 1, <= 2 decks so y <= 2 stays below rdata2 at y = 6), then rdata2!
+    rd1_decks = min(2, ctx.return_decks)
+    rf_rd1_ret = route_stacked_return(
         m,
         pins=[(p, f"rd1_{b}", f"rf.r1_bus_{b}") for b, p in enumerate(rf_inst.bus_positions("rdata1"))],
         z_turn_base=rf_hi.z + 6,
         x_ret_start=rf_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=rd1_decks,
     )
-    sources.update(rf_rd1_ret)
-    z_after_rd1 = rf_hi.z + 6 + 8 * ret_pitch + 4
-    rf_rd2_ret = route_planar_l_return(
+    ctx.register_sources(rf_rd1_ret, side="south")
+    z_after_rd1 = rf_hi.z + 6 + ((8 + rd1_decks - 1) // rd1_decks) * ret_pitch + 4
+    rf_rd2_ret = route_stacked_return(
         m,
         pins=[(p, f"rd2_{b}", f"rf.r2_bus_{b}") for b, p in enumerate(rf_inst.bus_positions("rdata2"))],
-        z_turn_base=z_after_rd1 + 14,
+        z_turn_base=z_after_rd1 + 10,
         x_ret_start=rf_hi.x + 4 + 8 * ret_pitch,
         bp=bp,
         y_drop_start_z=z_after_rd1,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(rf_rd2_ret)
+    ctx.register_sources(rf_rd2_ret, side="south")
     ctx.cursor_x = rf_hi.x + 4 + 16 * ret_pitch + 6
 
 

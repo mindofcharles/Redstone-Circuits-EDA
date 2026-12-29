@@ -290,6 +290,54 @@ class TestMemoryAndClockCircuits(unittest.TestCase):
         _clock_pulse(tb_ref)
         self.assertEqual(tb_ref.read("q"), 0x0)
 
+    def test_3d_stacked_rom_ram_and_regfile_multideck(self) -> None:
+        # 4-deck 32x16 ROM (verifies vertical risers, 4-deck decoder slices, and merge staircase).
+        rom_words = [(i * 0x1105 + 0x00A3) & 0xFFFF for i in range(32)]
+        tb_rom = CircuitHarness.for_module(build_rom(rom_words, width=16), verify_crosstalk=True)
+        tb_rom.verify_vectors(
+            [({"addr": a}, {"data": rom_words[a]}) for a in (0, 1, 7, 8, 15, 16, 23, 24, 31)],
+            max_gt=2_000,
+        )
+
+        # 4-deck 16x8 RAM (verifies 4-deck switchback shaft across all 4 vertical decks).
+        tb_ram = CircuitHarness.for_module(build_ram(16, 8), verify_crosstalk=True)
+        ram_samples = {0: 0x11, 3: 0x42, 4: 0x85, 9: 0xC3, 12: 0x5A, 15: 0xE7}
+        tb_ram.write("we", 1)
+        for addr, val in ram_samples.items():
+            tb_ram.write("waddr", addr)
+            tb_ram.write("wdata", val)
+            _clock_pulse(tb_ram)
+        tb_ram.write("we", 0)
+        tb_ram.verify_vectors(
+            [({"raddr": a}, {"rdata": v}) for a, v in ram_samples.items()],
+            max_gt=2_000,
+        )
+
+        # 4-deck 16x8 dual-read RegisterFile with hardwired x0.
+        tb_rf = CircuitHarness.for_module(
+            build_register_file(16, 8, zero_reg=True), verify_crosstalk=True
+        )
+        rf_samples = {0: 0x00, 1: 0x33, 5: 0x66, 10: 0x99, 15: 0xCC}
+        tb_rf.write("we", 1)
+        tb_rf.write("waddr", 0)
+        tb_rf.write("wdata", 0xFF)
+        _clock_pulse(tb_rf)
+        for reg, val in rf_samples.items():
+            if reg == 0:
+                continue
+            tb_rf.write("waddr", reg)
+            tb_rf.write("wdata", val)
+            _clock_pulse(tb_rf)
+        tb_rf.write("we", 0)
+        tb_rf.verify_vectors(
+            [
+                ({"raddr1": 0, "raddr2": 15}, {"rdata1": 0x00, "rdata2": 0xCC}),
+                ({"raddr1": 1, "raddr2": 10}, {"rdata1": 0x33, "rdata2": 0x99}),
+                ({"raddr1": 5, "raddr2": 5}, {"rdata1": 0x66, "rdata2": 0x66}),
+            ],
+            max_gt=3_000,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

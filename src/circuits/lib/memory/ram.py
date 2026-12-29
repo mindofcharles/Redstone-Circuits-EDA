@@ -5,6 +5,7 @@ from __future__ import annotations
 from circuits.lib.gates import build_and_gate
 from circuits.lib.layout import LayoutConfig, resolve_layout
 from circuits.lib.memory.latches import build_d_flip_flop
+from circuits.lib.memory.ram_3d import build_memory_array_3d
 from circuits.lib.mux import build_decoder
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
@@ -29,6 +30,14 @@ def _build_memory_array(
         raise ValueError("width must be at least 1")
 
     cfg = resolve_layout(layout)
+    if cfg.alu_unified_core and row_pitch is None and col_pitch is None:
+        return build_memory_array_3d(
+            name=name,
+            num_words=num_words,
+            width=width,
+            dual_read=dual_read,
+            zero_reg=zero_reg,
+        )
     eff_row_pitch = cfg.mem_row_pitch if row_pitch is None else row_pitch
     eff_col_pitch = cfg.mem_col_pitch if col_pitch is None else col_pitch
     if eff_row_pitch < 8:

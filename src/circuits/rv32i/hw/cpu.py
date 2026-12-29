@@ -6,19 +6,22 @@ from circuits.lib.arithmetic import build_alu, build_ripple_carry_adder
 from circuits.lib.layout import LayoutConfig, resolve_layout
 from circuits.lib.memory import build_register, build_rom
 from circuits.lib.mux import build_bus_mux2
+from circuits.lib.mux_tree import build_bus_mux3
 from circuits.rv32i.hw.context import Rv32iBuildCtx, Rv32iLayoutInfo
 from circuits.rv32i.hw.immgen import build_rv32i_immgen
 from circuits.rv32i.hw.mem_ctrl_stage import build_rv32i_mem_and_ctrl
+from circuits.rv32i.hw.north_stage import build_rv32i_north_datapath
 from circuits.rv32i.hw.pc_stage import build_rv32i_pc_cluster
 from rsceda.hdl.backplane import BackplaneRouter
 from rsceda.hdl.floorplan import (
+    OverpassJogAllocator,
     allow_pin,
     drop_and_turn_south_input,
     drop_side_input_along_x,
     drop_side_input_along_z,
     drop_south_input,
     place_in_slot,
-    route_planar_l_return,
+    route_stacked_return,
 )
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
@@ -86,10 +89,14 @@ def build_rv32i_cpu(
     ret_pitch = cfg.backplane_return_pitch
     pair_bend = 1 if col_clr > 2 else 0
 
+    dual_sided = cfg.dual_sided_floorplan and cfg.alu_unified_core and cfg.rv32i_backplane_floors >= 4
+    z_north = (-186 if has_rodata else -168) if dual_sided else None
+
     m = Module(f"rv32i_rom{eff_rom_words}_ram{ram_words}")
     bp = BackplaneRouter(
         m,
         z_south_edge=0,
+        z_north_edge=z_north,
         y_base=0,
         col_clearance=col_clr,
         pack_tracks=True,
@@ -97,20 +104,21 @@ def build_rv32i_cpu(
     )
     y_bp = bp.y_dst
 
-    Z_MOD = max(52, 2 * max(ram_ab, 5) + 42)
+    Z_MOD = max(58, 2 * max(ram_ab, 5) + 48) if y_bp > 38 else max(52, 2 * max(ram_ab, 5) + 42)
 
     sources: dict[str, int] = {}
+    src_sides: dict[str, str] = {}
     dests: dict[str, list[int]] = {}
-
-    def add_dest(bp_name: str, x_dst: int) -> int:
-        dests.setdefault(bp_name, []).append(x_dst)
-        return x_dst
+    dest_sides: dict[str, list[str]] = {}
 
     # Reserve external clk (Track 0 exclusive!) and rst at far West.
     sources["clk"] = bp.reserve_x(0)
+    src_sides["clk"] = "south"
     sources["rst"] = bp.reserve_x(4)
+    src_sides["rst"] = "south"
 
     mux2_32 = build_bus_mux2(32, layout=cfg)
+    mux3_32 = build_bus_mux3(32)
     reg32_unit = build_register(32, layout=cfg)
     adder32_unit = build_ripple_carry_adder(32, layout=cfg)
     ctx = Rv32iBuildCtx(
@@ -123,12 +131,22 @@ def build_rv32i_cpu(
         ret_pitch=ret_pitch,
         pair_bend=pair_bend,
         mux2_32=mux2_32,
+        mux3_32=mux3_32,
         reg32_unit=reg32_unit,
         adder32_unit=adder32_unit,
         sources=sources,
+        src_sides=src_sides,
         dests=dests,
+        dest_sides=dest_sides,
         cursor_x=12,
+        dual_sided=dual_sided,
+        z_north=z_north,
+        z_mod_north=124 if y_bp > 38 else 110,
+        north_cursor_x=12,
+        jog_alloc=OverpassJogAllocator(z_first=z_north - 4) if z_north is not None else None,
+        return_decks=4 if cfg.alu_unified_core else 1,
     )
+    add_dest = ctx.add_dest
     build_rv32i_mem_and_ctrl(
         ctx,
         ram_words=ram_words,
@@ -147,8 +165,8 @@ def build_rv32i_cpu(
     rf_inst = ctx.rf_inst
     io_we_ext_pos = ctx.io_we_ext_pos
 
-    # 9. Instruction ROM (eff_rom_words x 32, col_pitch=6) + 32-bit active-high-lock IR_latch
-    irom_unit = build_rom(padded_text, width=32, col_pitch=6)
+    # 9. Instruction ROM (eff_rom_words x 32, compact col_pitch=4) + 32-bit active-high-lock IR_latch
+    irom_unit = build_rom(padded_text, width=32, col_pitch=4 if cfg.alu_unified_core else 6)
     irom_inst, irom_lo, irom_hi = place_in_slot(
         m, irom_unit, slot_x=ctx.cursor_x + col_clr + 4, target_min_z=Z_MOD, name="irom"
     )
@@ -217,15 +235,16 @@ def build_rv32i_cpu(
         if b >= 2:
             ir_q_pins.append((Vec3(xb, 0, z_irom_out + 3), f"inst_{b}", q_net))
 
-    irom_ret = route_planar_l_return(
+    irom_ret = route_stacked_return(
         m,
         pins=ir_q_pins,
         z_turn_base=z_irom_out + 6,
         x_ret_start=irom_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(irom_ret)
+    ctx.register_sources(irom_ret, side="south")
     for b, p in enumerate(irom_inst.bus_positions("addr")):
         xd = bp.reserve_x(p.x)
         add_dest(f"pc_{b + 2}", xd)
@@ -247,25 +266,27 @@ def build_rv32i_cpu(
             m, x_dst=xd, target=p, sdir=Direction.WEST, net=f"bp_imm_fmt_{b}", target_net="", y_bp=y_bp
         )
     ig_x_ret = ig_hi.x + col_clr + 3 * col_clr + 2
-    ig_ret = route_planar_l_return(
+    ig_ret = route_stacked_return(
         m,
         pins=[(p, f"imm_{b}", "") for b, p in enumerate(ig_inst.bus_positions("imm"))],
         z_turn_base=ig_hi.z + 6,
         x_ret_start=ig_x_ret,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(ig_ret)
+    ctx.register_sources(ig_ret, side="south")
     ctx.cursor_x = ig_x_ret + 32 * ret_pitch + 6
 
-    # 11. ALUB Mux (0=rd2, 1=imm), 32-bit ALU, ALUA Mux (0=rd1, 1=pc, 2=0)
-    ctx.place_mux2_32(
-        "alub_mux",
-        a_nets=[f"rd2_{b}" for b in range(32)],
-        b_nets=[f"imm_{b}" for b in range(32)],
-        sel_net="alu_b_sel",
-        out_prefix="alu_b",
-    )
+    # 11. ALUB Mux (North in dual-sided), 32-bit ALU (South), ALUA Mux (North in dual-sided)
+    if not dual_sided:
+        ctx.place_mux2_32(
+            "alub_mux",
+            a_nets=[f"rd2_{b}" for b in range(32)],
+            b_nets=[f"imm_{b}" for b in range(32)],
+            sel_net="alu_b_sel",
+            out_prefix="alu_b",
+        )
 
     alu_west_margin = 12
     alu_inst, alu_lo, alu_hi = place_in_slot(
@@ -335,37 +356,71 @@ def build_rv32i_cpu(
     route_straight(
         m, (x_az_ret, 0, p_az.z - 2), Direction.NORTH, (p_az.z - 2) - 1, repeater_interval=10, net=az_net
     )
-    sources["alu_zero"] = x_az_ret
+    ctx.register_sources({"alu_zero": x_az_ret}, side="south")
 
     alu_res_x_start = alu_hi.x + col_clr + 4 * col_clr + 2
-    alu_res_ret = route_planar_l_return(
+    alu_res_ret = route_stacked_return(
         m,
         pins=[(p, f"alu_{b}", "") for b, p in enumerate(alu_inst.bus_positions("result"))],
         z_turn_base=alu_hi.z + 6,
         x_ret_start=alu_res_x_start,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(alu_res_ret)
+    ctx.register_sources(alu_res_ret, side="south")
     ctx.cursor_x = alu_res_x_start + 32 * ret_pitch + 6
 
-    ctx.place_mux2_32(
-        "alua_m01",
-        a_nets=[f"rd1_{b}" for b in range(32)],
-        b_nets=[f"pc_{b}" for b in range(32)],
-        sel_net="alu_a_sel_0",
-        out_prefix="alua01",
-    )
-    ctx.place_mux2_32(
-        "alua_top",
-        a_nets=[f"alua01_{b}" for b in range(32)],
-        b_nets=[None] * 32,
-        sel_net="alu_a_sel_1",
-        out_prefix="alu_a",
-    )
+    if not dual_sided:
+        # Direct-cascaded ALUA 3:1 Mux on South side (alua_top has b=0, zero extra X or tracks!)
+        m01_inst, _, m01_hi = place_in_slot(
+            m, mux2_32, slot_x=ctx.cursor_x + col_clr, target_min_z=Z_MOD, rot_cw=1, name="alua_m01"
+        )
+        top_inst, _, top_hi = place_in_slot(
+            m, mux2_32, slot_x=ctx.cursor_x + col_clr, target_min_z=m01_hi.z + 2, rot_cw=1, name="alua_top"
+        )
+        for b, (pa, pb) in enumerate(zip(m01_inst.bus_positions("a"), m01_inst.bus_positions("b"))):
+            xda = bp.reserve_x(pa.x + pair_bend)
+            xdb = bp.reserve_x(pb.x - pair_bend)
+            add_dest(f"rd1_{b}", xda)
+            add_dest(f"pc_{b}", xdb)
+            drop_south_input(m, x_dst=xda, target=pa, net=f"bp_rd1_{b}", target_net="", y_bp=y_bp)
+            drop_south_input(m, x_dst=xdb, target=pb, net=f"bp_pc_{b}", target_net="", y_bp=y_bp)
+        for b, (p_out, p_in) in enumerate(zip(m01_inst.bus_positions("out"), top_inst.bus_positions("a"))):
+            bridge_net = f"alua_cas_{b}"
+            m.set_block((p_out.x, 0, p_out.z + 1), Block.solid(), allow_shared_solid=True)
+            m.set_block((p_out.x, 1, p_out.z + 1), Block.repeater(Direction.SOUTH, delay=1), net=bridge_net)
+            allow_pin(m, bridge_net, p_out)
+            allow_pin(m, bridge_net, p_in)
+        xd_s0 = bp.reserve_x(m01_hi.x + col_clr + pair_bend)
+        xd_s1 = bp.reserve_x(xd_s0 + col_clr)
+        add_dest("alu_a_sel_0", xd_s0)
+        add_dest("alu_a_sel_1", xd_s1)
+        drop_side_input_along_z(
+            m, x_dst=xd_s0, target=m01_inst.port_pos("sel"), sdir=Direction.WEST, net="bp_alu_a_sel_0", target_net="", y_bp=y_bp
+        )
+        drop_side_input_along_z(
+            m, x_dst=xd_s1, target=top_inst.port_pos("sel"), sdir=Direction.WEST, net="bp_alu_a_sel_1", target_net="", y_bp=y_bp
+        )
+        alua_x_ret = xd_s1 + col_clr + 2
+        alua_ret = route_stacked_return(
+            m,
+            pins=[(p, f"alu_a_{b}", "") for b, p in enumerate(top_inst.bus_positions("out"))],
+            z_turn_base=top_hi.z + 6,
+            x_ret_start=alua_x_ret,
+            bp=bp,
+            pitch=ret_pitch,
+            num_decks=ctx.return_decks,
+        )
+        ctx.register_sources(alua_ret, side="south")
+        ctx.cursor_x = alua_x_ret + 32 * ret_pitch + 6
 
-    # 12. PC Cluster: PC+imm, PC Register (0x80000000 reset), NextPC Mux, PC+4
+    ctx.alu_lo_x = alu_lo.x
+    # 12. PC Cluster (PC reg on South; PC+imm, NextPC mux, PC+4 on North in dual-sided mode)
     pc_inst, pc_ext_positions = build_rv32i_pc_cluster(ctx)
+
+    if dual_sided:
+        build_rv32i_north_datapath(ctx, has_rodata=has_rodata)
 
     # =========================================================================
     # 13. Route ALL Backplane nets using Left-Edge Interval Packing!
@@ -376,7 +431,9 @@ def build_rv32i_cpu(
         if not dlist:
             continue
         is_excl = bp_name == "clk"  # clk stays on Track 0 for fastest IR_latch locking!
-        pack_specs.append((bp_name, src_x, dlist, "south", None, is_excl))
+        s_side = src_sides.get(bp_name, "south")
+        d_sides = dest_sides.get(bp_name) if dual_sided else None
+        pack_specs.append((bp_name, src_x, dlist, s_side, d_sides, is_excl))
     bp.route_packed(pack_specs)
 
     # Expose top-level external ports

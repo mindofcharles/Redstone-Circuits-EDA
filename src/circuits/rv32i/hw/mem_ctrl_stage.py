@@ -13,7 +13,7 @@ from rsceda.hdl.floorplan import (
     drop_side_input_along_z,
     drop_south_input,
     place_in_slot,
-    route_planar_l_return,
+    route_stacked_return,
 )
 from rsceda.sim.types import Block, Direction
 
@@ -58,15 +58,16 @@ def build_rv32i_mem_and_ctrl(
     _wire_register_ctrl(m, bp, halt_inst, we_net="halt_set", add_dest=add_dest)
 
     halt_q = halt_inst.bus_positions("q")[0]
-    halt_ret = route_planar_l_return(
+    halt_ret = route_stacked_return(
         m,
         pins=[(halt_q, "halted", "")],
         z_turn_base=halt_hi.z + 6,
         x_ret_start=halt_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(halt_ret)
+    ctx.register_sources(halt_ret, side="south")
     ctx.cursor_x = halt_hi.x + 4 + ret_pitch + 8
 
     out_inst, out_lo, out_hi = place_in_slot(
@@ -103,15 +104,16 @@ def build_rv32i_mem_and_ctrl(
         for b, p in enumerate(sa_inst.bus_positions(f"bank{bank_idx}")):
             sa_out_pins.append((p, f"sa_b{bank_idx}_{b}", ""))
     sa_x_ret = sa_hi.x + col_clr + 2 * col_clr + 2
-    sa_ret = route_planar_l_return(
+    sa_ret = route_stacked_return(
         m,
         pins=sa_out_pins,
         z_turn_base=sa_hi.z + 6,
         x_ret_start=sa_x_ret,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(sa_ret)
+    ctx.register_sources(sa_ret, side="south")
     ctx.cursor_x = sa_x_ret + 32 * ret_pitch + 6
 
     # 3. Byte-Addressable Data RAM (4 x RAM(ram_words, 8))
@@ -164,7 +166,7 @@ def build_rv32i_mem_and_ctrl(
             y_bp=y_bp,
         )
 
-        r_ret = route_planar_l_return(
+        r_ret = route_stacked_return(
             m,
             pins=[
                 (p, f"{ram_out_prefix}_{bank_idx * 8 + b}", "")
@@ -174,8 +176,9 @@ def build_rv32i_mem_and_ctrl(
             x_ret_start=r_hi.x + 4,
             bp=bp,
             pitch=ret_pitch,
+            num_decks=ctx.return_decks,
         )
-        sources.update(r_ret)
+        ctx.register_sources(r_ret, side="south")
         ctx.cursor_x = r_hi.x + 4 + 8 * ret_pitch + 6
 
     # 4. Optional .rodata DROM + RAM/DROM Mux
@@ -188,24 +191,26 @@ def build_rv32i_mem_and_ctrl(
             xd = bp.reserve_x(p.x)
             add_dest(f"alu_{b + 2}", xd)
             drop_south_input(m, x_dst=xd, target=p, net=f"bp_alu_{b + 2}", target_net="", y_bp=y_bp)
-        drom_ret = route_planar_l_return(
+        drom_ret = route_stacked_return(
             m,
             pins=[(p, f"drom_{b}", "") for b, p in enumerate(drom_inst.bus_positions("data"))],
             z_turn_base=drom_hi.z + 6,
             x_ret_start=drom_hi.x + 4,
             bp=bp,
             pitch=ret_pitch,
+            num_decks=ctx.return_decks,
         )
-        sources.update(drom_ret)
+        ctx.register_sources(drom_ret, side="south")
         ctx.cursor_x = drom_hi.x + 4 + 32 * ret_pitch + 6
 
-        ctx.place_mux2_32(
-            "mem_src_mux",
-            a_nets=[f"ram_raw_{b}" for b in range(32)],
-            b_nets=[f"drom_{b}" for b in range(32)],
-            sel_net="rodata_sel",
-            out_prefix="mem_raw",
-        )
+        if not ctx.dual_sided:
+            ctx.place_mux2_32(
+                "mem_src_mux",
+                a_nets=[f"ram_raw_{b}" for b in range(32)],
+                b_nets=[f"drom_{b}" for b in range(32)],
+                sel_net="rodata_sel",
+                out_prefix="mem_raw",
+            )
 
     # 5. LoadAlign (rot_cw=1: mem_raw -> LB/LBU/LH/LHU/LW aligned load_data)
     la_inst, la_lo, la_hi = place_in_slot(
@@ -223,15 +228,16 @@ def build_rv32i_mem_and_ctrl(
             m, x_dst=xd, target=p, sdir=Direction.WEST, net=f"bp_{la_ctrl_nets[b]}", target_net="", y_bp=y_bp
         )
     la_x_ret = la_hi.x + col_clr + 5 * col_clr + 2
-    la_ret = route_planar_l_return(
+    la_ret = route_stacked_return(
         m,
         pins=[(p, f"load_{b}", "") for b, p in enumerate(la_inst.bus_positions("data"))],
         z_turn_base=la_hi.z + 6,
         x_ret_start=la_x_ret,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(la_ret)
+    ctx.register_sources(la_ret, side="south")
     ctx.cursor_x = la_x_ret + 32 * ret_pitch + 6
 
     # 6. RV32I PLA Control Unit
@@ -299,33 +305,30 @@ def build_rv32i_mem_and_ctrl(
     if has_rodata:
         ctrl_out_pins.append((ctrl_inst.port_pos("rodata_sel"), "rodata_sel", ""))
 
-    ctrl_ret = route_planar_l_return(
+    ctrl_ret = route_stacked_return(
         m,
         pins=ctrl_out_pins,
         z_turn_base=ctrl_hi.z + 6,
         x_ret_start=ctrl_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(ctrl_ret)
+    ctx.register_sources(ctrl_ret, side="south")
     io_we_ext_pos = ctrl_inst.port_pos("io_we")
     ctx.cursor_x = ctrl_hi.x + 4 + len(ctrl_out_pins) * ret_pitch + 6
 
-    # 7. WB 3:1 Mux (right between LoadAlign/Control and RF!)
-    ctx.place_mux2_32(
-        "wb_m01",
-        a_nets=[f"alu_{b}" for b in range(32)],
-        b_nets=[f"load_{b}" for b in range(32)],
-        sel_net="wb_sel_0",
-        out_prefix="wb01",
-    )
-    ctx.place_mux2_32(
-        "wb_top",
-        a_nets=[f"wb01_{b}" for b in range(32)],
-        b_nets=[f"pc4_{b}" for b in range(32)],
-        sel_net="wb_sel_1",
-        out_prefix="wb",
-    )
+    # 7. WB 3:1 Mux (single bus_mux3(32), placed on North side in dual-sided mode)
+    if not ctx.dual_sided:
+        ctx.place_mux3_32(
+            "wb_mux3",
+            a_nets=[f"alu_{b}" for b in range(32)],
+            b_nets=[f"load_{b}" for b in range(32)],
+            c_nets=[f"pc4_{b}" for b in range(32)],
+            sel0_net="wb_sel_0",
+            sel1_net="wb_sel_1",
+            out_prefix="wb",
+        )
 
     # 8. Register File (32 x 32-bit, hardwired x0 = 0)
     rf_west_margin = 10 * col_clr + 6
@@ -376,26 +379,29 @@ def build_rv32i_mem_and_ctrl(
         m, x_dst=xd_rf_we, target=rf_we_p, sdir=Direction.EAST, net="bp_rf_we", target_net="", y_bp=y_bp
     )
 
-    rf_rd1_ret = route_planar_l_return(
+    rd1_decks = min(2, ctx.return_decks)
+    rf_rd1_ret = route_stacked_return(
         m,
         pins=[(p, f"rd1_{b}", "") for b, p in enumerate(rf_inst.bus_positions("rdata1"))],
         z_turn_base=rf_hi.z + 6,
         x_ret_start=rf_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=rd1_decks,
     )
-    sources.update(rf_rd1_ret)
-    z_after_rd1 = rf_hi.z + 6 + 32 * ret_pitch + 4
-    rf_rd2_ret = route_planar_l_return(
+    ctx.register_sources(rf_rd1_ret, side="south")
+    z_after_rd1 = rf_hi.z + 6 + ((32 + rd1_decks - 1) // rd1_decks) * ret_pitch + 4
+    rf_rd2_ret = route_stacked_return(
         m,
         pins=[(p, f"rd2_{b}", "") for b, p in enumerate(rf_inst.bus_positions("rdata2"))],
-        z_turn_base=z_after_rd1 + 14,
+        z_turn_base=z_after_rd1 + 10,
         x_ret_start=rf_hi.x + 4 + 32 * ret_pitch,
         bp=bp,
         y_drop_start_z=z_after_rd1,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(rf_rd2_ret)
+    ctx.register_sources(rf_rd2_ret, side="south")
     ctx.cursor_x = rf_hi.x + 4 + 64 * ret_pitch + 6
 
     ctx.halt_inst = halt_inst
@@ -404,3 +410,5 @@ def build_rv32i_mem_and_ctrl(
     ctx.ctrl_inst = ctrl_inst
     ctx.rf_inst = rf_inst
     ctx.io_we_ext_pos = io_we_ext_pos
+    ctx.la_lo_x = la_lo.x
+    ctx.rf_lo_x = rf_lo.x

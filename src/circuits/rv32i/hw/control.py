@@ -34,11 +34,11 @@ def build_rv32i_control() -> Module:
     """
     m = Module("rv32i_control")
 
-    # Build all 4 micro-ROMs with col_pitch = 6 and align their South output edges onto z_rom!
-    op_rom_u = build_rom(_build_op_rom_words(), width=17, col_pitch=6)
-    f3_rom_u = build_rom(_build_f3_rom_words(), width=11, col_pitch=6)
-    mem_rom_u = build_rom(_build_mem_rom_words(), width=4, col_pitch=6)
-    bm_rom_u = build_rom(_build_bmask_rom_words(), width=4, col_pitch=6)
+    # Build all 4 micro-ROMs with compact col_pitch = 4 and align their South output edges onto z_rom!
+    op_rom_u = build_rom(_build_op_rom_words(), width=17, col_pitch=4)
+    f3_rom_u = build_rom(_build_f3_rom_words(), width=11, col_pitch=4)
+    mem_rom_u = build_rom(_build_mem_rom_words(), width=4, col_pitch=4)
+    bm_rom_u = build_rom(_build_bmask_rom_words(), width=4, col_pitch=4)
 
     # Find max z height across all 4 ROMs so all South edges align on z_rom!
     rom_units = [("op_rom", op_rom_u), ("f3_rom", f3_rom_u), ("mem_rom", mem_rom_u), ("bm_rom", bm_rom_u)]
@@ -61,30 +61,29 @@ def build_rv32i_control() -> Module:
             key = f"{rname}_{idx}"
             col_xs[key] = p.x
             col_src_net[key] = f"{rname}.bit_{idx}"
-        cur_x = (cur_x - b[0].x) + b[1].x + 12
+        cur_x = (cur_x - b[0].x) + b[1].x + 5
 
-    # Helper: every ROM column runs straight South on y = 0 from z_rom + 1 to its end_z,
-    # optionally passing through 1..3 COMPARATOR(SOUTH, SUBTRACT) gates at specified z_g rows!
-    # Staggered gate Z rows (each spaced by 4 in Z, strictly South of z_rom):
+    # Compact gate Z rows: internal spine climbs get 4-block lead; West spines get 3-block pitch;
+    # z_g_ram (East: mem_rom -> bm_rom) shares the exact Z row of z_g_ninst30 (West: 0 -> op_rom_14).
     z_g_stop = z_rom + 6        # stop_wr = rst | halted_in  (for rf_we, io_we, bank_we[0..3])
     z_g_store = z_rom + 10      # ~is_store                  (for is_uart, is_finisher, bank_we[0..3])
-    z_g_ram = z_rom + 14        # ~is_ram                    (for bank_we[0..3])
-    z_g_opalu = z_rom + 18      # ~is_op_alu                 (for f3[0..2])
-    z_g_br = z_rom + 22         # ~is_branch                 (for br_alu_op0/1/3 & br_cond cols)
-    z_g_ninst30 = z_rom + 26    # ~inst30                    (for is_op_reg & is_op_imm)
-    z_g_nsr = z_rom + 30        # ~is_sr                     (for is_op_imm)
-    z_g_nzero = z_rom + 34      # ~alu_zero                  (for is_beq)
-    z_g_zero = z_rom + 38       # alu_zero                   (for is_bne)
-    z_g_nres0 = z_rom + 42      # ~alu_res0                  (for is_lt)
-    z_g_res0 = z_rom + 46       # alu_res0                   (for is_ge)
-    z_g_rst = z_rom + 50        # rst                        (for is_system & is_finisher -> halt_set)
+    z_g_opalu = z_rom + 14      # ~is_op_alu                 (for f3[0..2])
+    z_g_br = z_rom + 18         # ~is_branch                 (for br_alu_op0/1/3 & br_cond cols)
+    z_g_ninst30 = z_rom + 22    # ~inst30 (West: <=op_rom_14)
+    z_g_ram = z_g_ninst30       # ~is_ram (East: >=mem_rom_0, 100% X-disjoint from ninst30!)
+    z_g_nsr = z_rom + 26        # ~is_sr                     (for is_op_imm)
+    z_g_nzero = z_rom + 29      # ~alu_zero                  (for is_beq)
+    z_g_zero = z_rom + 32       # alu_zero                   (for is_bne)
+    z_g_nres0 = z_rom + 35      # ~alu_res0                  (for is_lt)
+    z_g_res0 = z_rom + 38       # alu_res0                   (for is_ge)
+    z_g_rst = z_rom + 41        # rst                        (for is_system & is_finisher -> halt_set)
 
-    z_m_op0 = z_rom + 54
-    z_m_op1 = z_rom + 60
-    z_m_op3 = z_rom + 66
-    z_m_halt = z_rom + 72
-    z_m_npc0 = z_rom + 78
-    z_out_final = z_rom + 90          # Clean aligned South output edge!
+    z_m_op0 = z_rom + 44
+    z_m_op1 = z_rom + 49
+    z_m_op3 = z_rom + 54
+    z_m_halt = z_rom + 59
+    z_m_npc0 = z_rom + 64
+    z_out_final = z_rom + 75          # Clean aligned South output edge!
 
     # Define gate sequence [(z_g, side_net)] and stop_z for each column key.
     # Unused internal source columns (like ~is_store, ~is_ram, ~is_op_alu, ~is_branch, ~is_sr)

@@ -28,8 +28,9 @@ class LayoutConfig:
     mem_col_pitch: int = 14
     backplane_col_clearance: int = 2
     backplane_return_pitch: int = 2
-    cpu8_backplane_floors: int = 6
-    rv32i_backplane_floors: int = 8
+    cpu8_backplane_floors: int = 8
+    rv32i_backplane_floors: int = 9
+    dual_sided_floorplan: bool = False
 
     @classmethod
     def compact(cls) -> LayoutConfig:

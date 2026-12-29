@@ -91,23 +91,23 @@ def build_cpu8_control() -> Module:
     - ``alu_b_sel`` (2-bit), ``wb_sel`` (2-bit), ``alu_op`` (4-bit), ``next_pc_sel`` (2-bit)
     """
     m = Module("cpu8_control")
-    rom_unit = build_rom(CTRL_ROM_WORDS, width=_CTRL_ROM_WIDTH, col_pitch=6)
+    rom_unit = build_rom(CTRL_ROM_WORDS, width=_CTRL_ROM_WIDTH, col_pitch=4)
     rom = m.place(rom_unit, at=(0, 0, 0), name="ctrl_rom")
     rom_outs = rom.bus_positions("data")
     z_rom = rom_outs[0].z
     col_xs = [p.x for p in rom_outs]
 
-    # Gate Z positions (all strictly South of ctrl_rom, spaced by 4 in Z):
-    z_rst = z_rom + 6
-    z_fn0 = z_rom + 10
-    z_fn1 = z_rom + 14
-    z_fn2 = z_rom + 18
-    z_beq = z_rom + 22
-    z_bne = z_rom + 26
-    z_blt = z_rom + 30
-    z_bge = z_rom + 34
-    z_merge = z_rom + 38
-    z_out = z_rom + 42
+    # Gate Z positions (all strictly South of ctrl_rom, spaced by 3 in Z):
+    z_rst = z_rom + 5
+    z_fn0 = z_rom + 8
+    z_fn1 = z_rom + 11
+    z_fn2 = z_rom + 14
+    z_beq = z_rom + 17
+    z_bne = z_rom + 20
+    z_blt = z_rom + 23
+    z_bge = z_rom + 26
+    z_merge = z_rom + 29
+    z_out = z_rom + 33
 
     # Map each gated column to its comparator Z row and side-input net name.
     col_gates: dict[int, tuple[int, str]] = {

@@ -131,6 +131,29 @@ class TestBasicCircuits(unittest.TestCase):
             [({**vals8, "sel": i}, {"out": vals8[f"in{i}"]}) for i in range(8)]
         )
 
+    def test_bus_mux3_and_bus_mux4(self) -> None:
+        from circuits.lib import build_bus_mux3, build_bus_mux4
+
+        tb3 = CircuitHarness.for_module(build_bus_mux3(8), verify_crosstalk=True)
+        tb3.verify_vectors(
+            [
+                ({"a": 0x12, "b": 0x34, "c": 0x56, "sel0": 0, "sel1": 0}, {"out": 0x12}),
+                ({"a": 0x12, "b": 0x34, "c": 0x56, "sel0": 1, "sel1": 0}, {"out": 0x34}),
+                ({"a": 0x12, "b": 0x34, "c": 0x56, "sel0": 0, "sel1": 1}, {"out": 0x56}),
+                ({"a": 0x12, "b": 0x34, "c": 0x56, "sel0": 1, "sel1": 1}, {"out": 0x56}),
+            ]
+        )
+
+        tb4 = CircuitHarness.for_module(build_bus_mux4(8), verify_crosstalk=True)
+        tb4.verify_vectors(
+            [
+                ({"a": 0xA1, "b": 0xB2, "c": 0xC3, "d": 0xD4, "sel0": 0, "sel1": 0}, {"out": 0xA1}),
+                ({"a": 0xA1, "b": 0xB2, "c": 0xC3, "d": 0xD4, "sel0": 1, "sel1": 0}, {"out": 0xB2}),
+                ({"a": 0xA1, "b": 0xB2, "c": 0xC3, "d": 0xD4, "sel0": 0, "sel1": 1}, {"out": 0xC3}),
+                ({"a": 0xA1, "b": 0xB2, "c": 0xC3, "d": 0xD4, "sel0": 1, "sel1": 1}, {"out": 0xD4}),
+            ]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

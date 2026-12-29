@@ -4,19 +4,22 @@ from __future__ import annotations
 
 from circuits.cpu8.hw.context import Cpu8BuildCtx, Cpu8LayoutInfo
 from circuits.cpu8.hw.frontend import build_cpu8_frontend
+from circuits.cpu8.hw.north_stage import build_cpu8_north_datapath
 from circuits.lib.arithmetic import build_alu
 from circuits.lib.layout import LayoutConfig, resolve_layout
 from circuits.lib.memory import build_ram, build_register
 from circuits.lib.mux import build_bus_mux2
+from circuits.lib.mux_tree import build_bus_mux3, build_bus_mux4
 from rsceda.hdl.backplane import BackplaneRouter
 from rsceda.hdl.floorplan import (
+    OverpassJogAllocator,
     allow_pin,
     drop_and_turn_south_input,
     drop_side_input_along_x,
     drop_side_input_along_z,
     drop_south_input,
     place_in_slot,
-    route_planar_l_return,
+    route_stacked_return,
 )
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
@@ -65,31 +68,33 @@ def build_cpu8(
     ret_pitch = cfg.backplane_return_pitch
     pair_bend = 1 if col_clr > 2 else 0
 
+    dual_sided = cfg.dual_sided_floorplan and cfg.alu_unified_core and cfg.cpu8_backplane_floors >= 4
+    z_north = -78 if dual_sided else None
+
     m = Module(f"redcore8_rom{eff_rom_words}_ram{ram_words}")
     bp = BackplaneRouter(
         m,
         z_south_edge=0,
+        z_north_edge=z_north,
         y_base=0,
         col_clearance=col_clr,
         track_floors=cfg.cpu8_backplane_floors,
     )
     y_bp = bp.y_dst
 
-    # All modules sit South of z = Z_MOD, in disjoint horizontal X slots.
-    Z_MOD = max(40, 2 * ram_ab + 28)
+    # All South modules sit South of z = Z_MOD; North modules sit North of z_north - Z_MOD_NORTH.
+    Z_MOD = max(52, 2 * ram_ab + 40) if y_bp > 30 else max(40, 2 * ram_ab + 28)
 
-    # Track source column X for every backplane net and list of destination column X + landing specs.
     sources: dict[str, int] = {}
+    src_sides: dict[str, str] = {}
     dests: dict[str, list[int]] = {}
-
-    def add_dest(bp_name: str, x_dst: int) -> int:
-        dests.setdefault(bp_name, []).append(x_dst)
-        return x_dst
+    dest_sides: dict[str, list[str]] = {}
 
     # Reserve external clk and rst at far West (x = 0, x = 4).
-    # clk is allocated first so it takes Backplane Track 0 (fastest lock path to IR_latch!).
     sources["clk"] = bp.reserve_x(0)
+    src_sides["clk"] = "south"
     sources["rst"] = bp.reserve_x(4)
+    src_sides["rst"] = "south"
 
     ctx = Cpu8BuildCtx(
         m=m,
@@ -103,9 +108,18 @@ def build_cpu8(
         reg8_unit=build_register(8, layout=cfg),
         mux2_unit=build_bus_mux2(8, layout=cfg),
         sources=sources,
+        src_sides=src_sides,
         dests=dests,
+        dest_sides=dest_sides,
         cursor_x=12,
+        dual_sided=dual_sided,
+        z_north=z_north,
+        z_mod_north=74 if y_bp > 30 else 64,
+        north_cursor_x=12,
+        jog_alloc=OverpassJogAllocator(z_first=z_north - 4) if z_north is not None else None,
+        return_decks=4 if cfg.alu_unified_core else 1,
     )
+    add_dest = ctx.add_dest
     build_cpu8_frontend(ctx, padded_prog=padded_prog, rom_ab=rom_ab)
     reg8_unit = ctx.reg8_unit
     assert ctx.rom_inst is not None and ctx.ctrl_inst is not None
@@ -120,28 +134,39 @@ def build_cpu8(
     imm_s_nets = ctx.imm_s_nets
     imm8_nets = ctx.imm8_nets
 
-    # =========================================================================
-    # 8. ALUB 3:1 Mux (2 x BusMux2(8)): 00=rd2, 01=imm_i, 10=imm_s
-    # =========================================================================
-    ctx.place_mux2_8(
-        "alub_m01",
-        a_nets=[f"rd2_{b}" for b in range(8)],
-        b_nets=imm_i_nets,
-        sel_net="alu_b_sel_0",
-        out_prefix="alub01",
-    )
-    ctx.place_mux2_8(
-        "alub_top",
-        a_nets=[f"alub01_{b}" for b in range(8)],
-        b_nets=imm_s_nets,
-        sel_net="alu_b_sel_1",
-        out_prefix="alu_b",
-    )
+    if not dual_sided:
+        # 8. ALUB 3:1 Mux on South side
+        if cfg.alu_unified_core:
+            ctx.place_mux_multi(
+                "alub_mux3",
+                unit=build_bus_mux3(8),
+                bus_nets=[
+                    ("a", [f"rd2_{b}" for b in range(8)]),
+                    ("b", imm_i_nets),
+                    ("c", imm_s_nets),
+                ],
+                sel0_net="alu_b_sel_0",
+                sel1_net="alu_b_sel_1",
+                out_prefix="alu_b",
+            )
+        else:
+            ctx.place_mux2_8(
+                "alub_m01",
+                a_nets=[f"rd2_{b}" for b in range(8)],
+                b_nets=imm_i_nets,
+                sel_net="alu_b_sel_0",
+                out_prefix="alub01",
+            )
+            ctx.place_mux2_8(
+                "alub_top",
+                a_nets=[f"alub01_{b}" for b in range(8)],
+                b_nets=imm_s_nets,
+                sel_net="alu_b_sel_1",
+                out_prefix="alu_b",
+            )
 
-    # =========================================================================
-    # 9. ALU (8-bit, 10 RV32I ops, rot_cw=1)
-    # =========================================================================
-    alu_west_margin = 12  # Room for alu_zero West descent and return lane!
+    # 9. ALU (8-bit, 10 RV32I ops, rot_cw=1) sits on South side alongside ctrl/rf/ram
+    alu_west_margin = 12
     alu_inst, alu_lo, alu_hi = place_in_slot(
         m,
         build_alu(8, layout=cfg),
@@ -173,14 +198,12 @@ def build_cpu8(
             early_z_offset=max(0, pb.z - alu_lo.z + 2),
             y_bp=y_bp,
         )
-    # op[0..3] on East face (sdir = WEST, y = 2): 4 Z-descending columns East of alu_hi.x!
     for b, p in enumerate(alu_inst.bus_positions("op")):
         xd = bp.reserve_x(alu_hi.x + col_clr + col_clr * b)
         add_dest(f"alu_op_{b}", xd)
         drop_side_input_along_z(
             m, x_dst=xd, target=p, sdir=Direction.WEST, net=f"bp_alu_op_{b}", target_net=f"alu.op_dec.a{b}", y_bp=y_bp
         )
-    # alu_zero on West face (sdir = WEST, y = 4): step West, descend 4 blocks to y = 0, run North!
     p_az = alu_inst.port_pos("zero")
     x_az_ret = bp.reserve_x(min(alu_lo.x - 4, p_az.x - 8))
     az_net = "bp_alu_zero"
@@ -215,19 +238,20 @@ def build_cpu8(
         repeater_interval=10,
         net=az_net,
     )
-    sources["alu_zero"] = x_az_ret
+    ctx.register_sources({"alu_zero": x_az_ret}, side="south")
 
-    # Return alu.result[0..7] up East side of ALU (East of the 4 op columns!)
     alu_res_x_start = alu_hi.x + col_clr + 4 * col_clr + 2
-    alu_res_ret = route_planar_l_return(
+    alu_res_ret = route_stacked_return(
         m,
         pins=[(p, f"alu_{b}", f"alu.alu_out_{b}") for b, p in enumerate(alu_inst.bus_positions("result"))],
         z_turn_base=alu_hi.z + 6,
         x_ret_start=alu_res_x_start,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(alu_res_ret)
+    ctx.register_sources(alu_res_ret, side="south")
+    ctx.alu_inst = alu_inst
     ctx.cursor_x = alu_res_x_start + 8 * ret_pitch + 6
 
     # =========================================================================
@@ -290,41 +314,56 @@ def build_cpu8(
         y_bp=y_bp,
     )
 
-    ram_ret = route_planar_l_return(
+    ram_ret = route_stacked_return(
         m,
         pins=[(p, f"ram_{b}", f"ram.r1_bus_{b}") for b, p in enumerate(ram_inst.bus_positions("rdata"))],
         z_turn_base=ram_hi.z + 6,
         x_ret_start=ram_hi.x + 4,
         bp=bp,
         pitch=ret_pitch,
+        num_decks=ctx.return_decks,
     )
-    sources.update(ram_ret)
+    ctx.register_sources(ram_ret, side="south")
     ctx.cursor_x = ram_hi.x + 4 + 8 * ret_pitch + 6
 
-    # =========================================================================
-    # 11. WB 4:1 Mux (3 x BusMux2(8)): 0=alu, 1=ram, 2=imm8, 3=pc1
-    # =========================================================================
-    ctx.place_mux2_8(
-        "wb_m01",
-        a_nets=[f"alu_{b}" for b in range(8)],
-        b_nets=[f"ram_{b}" for b in range(8)],
-        sel_net="wb_sel_0",
-        out_prefix="wb01",
-    )
-    ctx.place_mux2_8(
-        "wb_m23",
-        a_nets=imm8_nets,
-        b_nets=[f"pc1_{b}" for b in range(8)],
-        sel_net="wb_sel_0",
-        out_prefix="wb23",
-    )
-    ctx.place_mux2_8(
-        "wb_top",
-        a_nets=[f"wb01_{b}" for b in range(8)],
-        b_nets=[f"wb23_{b}" for b in range(8)],
-        sel_net="wb_sel_1",
-        out_prefix="wb",
-    )
+    if not dual_sided:
+        # 11. WB 4:1 Mux on South side
+        if cfg.alu_unified_core:
+            ctx.place_mux_multi(
+                "wb_mux4",
+                unit=build_bus_mux4(8),
+                bus_nets=[
+                    ("a", [f"alu_{b}" for b in range(8)]),
+                    ("b", [f"ram_{b}" for b in range(8)]),
+                    ("c", imm8_nets),
+                    ("d", [f"pc1_{b}" for b in range(8)]),
+                ],
+                sel0_net="wb_sel_0",
+                sel1_net="wb_sel_1",
+                out_prefix="wb",
+            )
+        else:
+            ctx.place_mux2_8(
+                "wb_m01",
+                a_nets=[f"alu_{b}" for b in range(8)],
+                b_nets=[f"ram_{b}" for b in range(8)],
+                sel_net="wb_sel_0",
+                out_prefix="wb01",
+            )
+            ctx.place_mux2_8(
+                "wb_m23",
+                a_nets=imm8_nets,
+                b_nets=[f"pc1_{b}" for b in range(8)],
+                sel_net="wb_sel_0",
+                out_prefix="wb23",
+            )
+            ctx.place_mux2_8(
+                "wb_top",
+                a_nets=[f"wb01_{b}" for b in range(8)],
+                b_nets=[f"wb23_{b}" for b in range(8)],
+                sel_net="wb_sel_1",
+                out_prefix="wb",
+            )
 
     # =========================================================================
     # 12. OUT Register (8-bit, rot_cw=1) -> external io_out bus
@@ -366,6 +405,12 @@ def build_cpu8(
         m.set_block((xj, 1, out_clk_p.z - 1), Block.dust(), net="bp_clk")
     allow_pin(m, "bp_clk", out_clk_p)
 
+    # Place North-side datapath after ALL South-side slots have reserved their columns!
+    if dual_sided:
+        build_cpu8_north_datapath(ctx)
+    assert ctx.alu_inst is not None
+    alu_inst = ctx.alu_inst
+
     # =========================================================================
     # 13. Build all Backplane tracks with multi-floor Left-Edge interval packing!
     # =========================================================================
@@ -375,7 +420,9 @@ def build_cpu8(
         if not dlist:
             continue
         is_excl = bp_name == "clk"
-        pack_specs.append((bp_name, src_x, dlist, "south", None, is_excl))
+        s_side = src_sides.get(bp_name, "south")
+        d_sides = dest_sides.get(bp_name) if dual_sided else None
+        pack_specs.append((bp_name, src_x, dlist, s_side, d_sides, is_excl))
     bp.route_packed(pack_specs)
 
     # Expose top-level external ports

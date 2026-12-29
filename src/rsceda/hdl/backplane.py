@@ -92,12 +92,32 @@ class BackplaneRouter:
                 return False
         return True
 
+    def is_x_available(self, x: int) -> bool:
+        """Return True if column ``x`` satisfies clearance from all reserved columns."""
+        return self._x_available(x)
+
     def reserve_x(self, x: int) -> int:
         """Reserve an exact X column, raising ValueError if within clearance of another column."""
         if not self._x_available(x):
             raise ValueError(
                 f"X column {x} conflicts with an already-reserved backplane column"
             )
+        self._used_x.add(x)
+        return x
+
+    def alloc_x_east(self, min_x: int) -> int:
+        """Allocate and reserve the smallest X column >= ``min_x`` respecting clearance."""
+        x = min_x
+        while not self._x_available(x):
+            x += 1
+        self._used_x.add(x)
+        return x
+
+    def alloc_x_west(self, max_x: int) -> int:
+        """Allocate and reserve the largest X column <= ``max_x`` respecting clearance."""
+        x = max_x
+        while not self._x_available(x):
+            x -= 1
         self._used_x.add(x)
         return x
 

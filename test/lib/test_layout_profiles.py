@@ -83,15 +83,20 @@ class TestLayoutProfiles(unittest.TestCase):
     def test_cpu8_compact_and_spacious_execute_identically(self) -> None:
         prog = assemble("LDI R1, 9\nLDI R2, 4\nSUB R3, R1, R2\nOUT R3\nHALT")
         r_compact = Cpu8Runner(prog, ram_words=4, layout="compact", verify_crosstalk=True)
+        r_dual = Cpu8Runner(
+            prog,
+            ram_words=4,
+            layout=LayoutConfig(dual_sided_floorplan=True),
+            verify_crosstalk=True,
+        )
         r_spacious = Cpu8Runner(prog, ram_words=4, layout="spacious", verify_crosstalk=True)
 
         self.assertLess(_bounding_volume(r_compact.module), _bounding_volume(r_spacious.module))
-        res_c = r_compact.run_until_halt(max_cycles=12)
-        res_s = r_spacious.run_until_halt(max_cycles=12)
-        self.assertTrue(res_c.halted)
-        self.assertTrue(res_s.halted)
-        self.assertEqual(res_c.io_outputs, (5,))
-        self.assertEqual(res_s.io_outputs, (5,))
+        self.assertLess(_bounding_volume(r_dual.module), _bounding_volume(r_spacious.module))
+        for runner in (r_compact, r_dual, r_spacious):
+            res = runner.run_until_halt(max_cycles=12)
+            self.assertTrue(res.halted)
+            self.assertEqual(res.io_outputs, (5,))
 
     def test_export_cli_accepts_layout_flag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
