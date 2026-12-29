@@ -28,8 +28,8 @@ LANTERN_KEY: BlockStateKey = ("minecraft:sea_lantern", ())
 FULL_SKY_LIGHT = bytes([0xFF] * 2048)
 ZERO_BLOCK_LIGHT = bytes(2048)
 
-# Exact non-stackable item counts in a 27-slot chest yielding comparator signal 0..15.
-_CHEST_ITEMS_FOR_LEVEL: tuple[int, ...] = (
+# Exact non-stackable item counts in a 27-slot barrel yielding comparator signal 0..15.
+_BARREL_ITEMS_FOR_LEVEL: tuple[int, ...] = (
     0, 1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 27
 )
 
@@ -50,9 +50,9 @@ def _lever_or_button_props(
     )
 
 
-def make_chest_block_entity(x: int, y: int, z: int, level: int) -> NbtCompound:
-    """Create a 1.21 chest block entity encoding comparator signal strength ``level``."""
-    item_count = _CHEST_ITEMS_FOR_LEVEL[max(0, min(15, level))]
+def make_barrel_block_entity(x: int, y: int, z: int, level: int) -> NbtCompound:
+    """Create a 1.21 barrel block entity encoding comparator signal strength ``level``."""
+    item_count = _BARREL_ITEMS_FOR_LEVEL[max(0, min(15, level))]
     items = [
         NbtCompound(
             {
@@ -65,7 +65,7 @@ def make_chest_block_entity(x: int, y: int, z: int, level: int) -> NbtCompound:
     ]
     return NbtCompound(
         {
-            "id": NbtString("minecraft:chest"),
+            "id": NbtString("minecraft:barrel"),
             "x": NbtInt(x),
             "y": NbtInt(y),
             "z": NbtInt(z),
@@ -184,10 +184,10 @@ def translate_block_state(
         return ("minecraft:stone_button", _lever_or_button_props(blk.attached, powered)), None
     if kind is BlockType.SIGNAL_SOURCE:
         key = (
-            "minecraft:chest",
-            (("facing", "north"), ("type", "single"), ("waterlogged", "false")),
+            "minecraft:barrel",
+            (("facing", "up"), ("open", "false")),
         )
-        return key, make_chest_block_entity(mx, my, mz, blk.level)
+        return key, make_barrel_block_entity(mx, my, mz, blk.level)
     raise ValueError(f"Unsupported block kind for Anvil export: {kind}")
 
 

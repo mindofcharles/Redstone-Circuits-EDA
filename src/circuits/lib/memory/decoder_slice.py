@@ -12,12 +12,15 @@ def build_decoder_slice(
     *,
     row_pitch: int = 4,
     use_glass_floor: bool = True,
+    active_low: bool = False,
 ) -> Module:
     """Build a 4-block-tall (``y = -1..2``) decoder emitting only ``row_values``.
 
     Zero-gap vertically stackable at ``y_step = 4`` when ``use_glass_floor=True``.
     - ``addr`` inputs on North face (``y = 2``, ``z = 0``, ``x = 6 * k``, ``signal_dir=SOUTH``).
     - ``out`` outputs on East face (``y = 0``, ``z = 6 + idx * row_pitch``, ``signal_dir=EAST``).
+    - When ``active_low=True``, skips the output inverter torch and emits ``0`` on the
+      selected row and ``15`` on all unselected rows (ideal for Hex comparator gating).
     """
     if addr_bits < 1:
         raise ValueError("addr_bits must be at least 1")
@@ -102,12 +105,21 @@ def build_decoder_slice(
                 net=row_net,
             )
 
-        for x in range(row_end_x, row_end_x + 3):
-            m.set_block((x, -1, z_row), floor_blk, allow_shared_solid=True)
-        m.set_block((row_end_x, 0, z_row), Block.target(), net=row_net)
-        m.set_block((row_end_x + 1, 0, z_row), Block.torch(Direction.WEST), net=out_net)
-        m.set_block((row_end_x + 2, 0, z_row), Block.dust(), net=out_net)
-        out_positions.append(Vec3(row_end_x + 2, 0, z_row))
+        if active_low:
+            m.set_block((row_end_x, -1, z_row), floor_blk, allow_shared_solid=True)
+            m.set_block(
+                (row_end_x, 0, z_row),
+                Block.repeater(Direction.EAST, delay=1),
+                net=row_net,
+            )
+            out_positions.append(Vec3(row_end_x, 0, z_row))
+        else:
+            for x in range(row_end_x, row_end_x + 3):
+                m.set_block((x, -1, z_row), floor_blk, allow_shared_solid=True)
+            m.set_block((row_end_x, 0, z_row), Block.target(), net=row_net)
+            m.set_block((row_end_x + 1, 0, z_row), Block.torch(Direction.WEST), net=out_net)
+            m.set_block((row_end_x + 2, 0, z_row), Block.dust(), net=out_net)
+            out_positions.append(Vec3(row_end_x + 2, 0, z_row))
 
     m.add_bus("addr", addr_positions, PortDirection.INPUT, signal_dir=Direction.SOUTH)
     m.add_bus("out", out_positions, PortDirection.OUTPUT, signal_dir=Direction.EAST)

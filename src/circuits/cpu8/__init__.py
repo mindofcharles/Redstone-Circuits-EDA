@@ -1,6 +1,13 @@
 """RedCore-8: 8-bit 3D Minecraft Redstone CPU (hardware + software)."""
 
-from circuits.cpu8.hw import Cpu8LayoutInfo, build_cpu8, build_cpu8_control
+from circuits.cpu8.hw import (
+    Cpu8LayoutInfo,
+    build_cpu8,
+    build_cpu8_control,
+    build_cpu8_control_v2,
+    build_cpu8_immgen,
+    build_cpu8_v2,
+)
 from circuits.cpu8.runner import Cpu8Runner, Cpu8RunResult, build_clocked_cpu8
 from circuits.cpu8.sw import (
     ALU_BY_OPCODE_FUNC,
@@ -41,6 +48,9 @@ __all__ = [
     "build_clocked_cpu8",
     "build_cpu8",
     "build_cpu8_control",
+    "build_cpu8_control_v2",
+    "build_cpu8_immgen",
+    "build_cpu8_v2",
     "decode_inst",
     "disassemble",
     "disassemble_word",

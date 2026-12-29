@@ -8,6 +8,7 @@ from circuits.lib.clock import build_clock_generator
 from circuits.lib.layout import LayoutConfig
 from circuits.cpu8.sw.asm import assemble
 from circuits.cpu8.hw.cpu import Cpu8LayoutInfo, build_cpu8
+from circuits.cpu8.hw.v2 import build_cpu8_v2
 from circuits.cpu8.sw.isa import Cpu8ReferenceModel, Cpu8Snapshot
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
@@ -38,6 +39,7 @@ class Cpu8Runner:
         ram_words: int = 16,
         rom_words: int | None = None,
         layout: LayoutConfig | str | None = None,
+        version: str = "v1",
         verify_crosstalk: bool = False,
         validate: bool = True,
     ) -> None:
@@ -46,9 +48,17 @@ class Cpu8Runner:
         )
         self.ram_words = ram_words
         self.rom_words = rom_words
-        self.module, self.layout = build_cpu8(
-            self.words, ram_words=ram_words, rom_words=rom_words, layout=layout
-        )
+        self.version = version
+        if version == "v2":
+            self.module, self.layout = build_cpu8_v2(
+                self.words, ram_words=ram_words, rom_words=rom_words
+            )
+        elif version == "v1":
+            self.module, self.layout = build_cpu8(
+                self.words, ram_words=ram_words, rom_words=rom_words, layout=layout
+            )
+        else:
+            raise ValueError(f"Unsupported cpu8 version: {version!r} (expected 'v1' or 'v2')")
         self.harness = CircuitHarness.for_module(
             self.module,
             validate=validate,
@@ -154,6 +164,7 @@ def build_clocked_cpu8(
     ram_words: int = 16,
     rom_words: int | None = None,
     layout: LayoutConfig | str | None = None,
+    version: str = "v1",
 ) -> tuple[Module, Cpu8LayoutInfo]:
     """Wrap RedCore-8 with an internal ClockGenerator for autonomous self-clocked execution.
 
@@ -161,7 +172,12 @@ def build_clocked_cpu8(
     Outputs: ``clk``, ``pc`` (8-bit), ``io_out`` (8-bit), ``halted``.
     """
     words = assemble(program) if isinstance(program, str) else [w & 0xFFFF for w in program]
-    cpu, info = build_cpu8(words, ram_words=ram_words, rom_words=rom_words, layout=layout)
+    if version == "v2":
+        cpu, info = build_cpu8_v2(words, ram_words=ram_words, rom_words=rom_words)
+    elif version == "v1":
+        cpu, info = build_cpu8(words, ram_words=ram_words, rom_words=rom_words, layout=layout)
+    else:
+        raise ValueError(f"Unsupported cpu8 version: {version!r} (expected 'v1' or 'v2')")
     clk_gen = build_clock_generator(half_period_rt=half_period_rt)
 
     top = Module(f"clocked_{cpu.name}")

@@ -29,6 +29,11 @@ from circuits.lib.layout import DEFAULT_LAYOUT, LayoutConfig, resolve_layout
 from circuits.lib.memory import (
     build_d_flip_flop,
     build_d_latch,
+    build_hex_adc4,
+    build_hex_dac4,
+    build_hex_ram,
+    build_hex_regfile,
+    build_hex_rom,
     build_ram,
     build_register,
     build_register_file,
@@ -43,6 +48,17 @@ from circuits.lib.mux import (
 from circuits.lib.mux_tree import (
     build_bus_mux3,
     build_bus_mux4,
+)
+from circuits.lib.sliced import (
+    build_sliced_adder,
+    build_sliced_alu,
+    build_sliced_alu_core,
+    build_sliced_alu_ctrl,
+    build_sliced_mux2,
+    build_sliced_mux3,
+    build_sliced_mux4,
+    build_sliced_register,
+    build_sliced_shifter,
 )
 
 __all__ = [
@@ -68,6 +84,11 @@ __all__ = [
     "build_decoder",
     "build_full_adder",
     "build_half_adder",
+    "build_hex_adc4",
+    "build_hex_dac4",
+    "build_hex_ram",
+    "build_hex_regfile",
+    "build_hex_rom",
     "build_lateral_adder",
     "build_mux2",
     "build_nand_gate",
@@ -79,6 +100,15 @@ __all__ = [
     "build_register_file",
     "build_ripple_carry_adder",
     "build_rom",
+    "build_sliced_adder",
+    "build_sliced_alu",
+    "build_sliced_alu_core",
+    "build_sliced_alu_ctrl",
+    "build_sliced_mux2",
+    "build_sliced_mux3",
+    "build_sliced_mux4",
+    "build_sliced_register",
+    "build_sliced_shifter",
     "build_unified_alu_core",
     "build_xnor_gate",
     "build_xor_gate",

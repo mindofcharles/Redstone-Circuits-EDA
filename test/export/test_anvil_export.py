@@ -164,7 +164,7 @@ class TestAnvilExporter1211(unittest.TestCase):
                 add_viewing_platform=True,
             )
             self.assertEqual(stats.data_version, MC_DATA_VERSION)
-            self.assertEqual(stats.block_entities_written, 2)  # 1 comparator + 1 chest
+            self.assertEqual(stats.block_entities_written, 2)  # 1 comparator + 1 barrel
 
             # Verify level.dat metadata for Minecraft Java 1.21.1
             _, level_root = decode_nbt_gzip((save_dir / "level.dat").read_bytes())
@@ -222,13 +222,19 @@ class TestAnvilExporter1211(unittest.TestCase):
             self.assertEqual(props["west"], "side")
             self.assertEqual(props["east"], "side")
 
-            # Block entities: comparator OutputSignal=10 and chest with 18 shovels (level 10)
+            # SignalSource -> minecraft:barrel[facing=up,open=false]
+            name, props = _read_block_from_chunk(chunk, 7, 65, 0)
+            self.assertEqual(name, "minecraft:barrel")
+            self.assertEqual(props["facing"], "up")
+            self.assertEqual(props["open"], "false")
+
+            # Block entities: comparator OutputSignal=10 and barrel with 18 shovels (level 10)
             bes = {be.entries["id"].value: be for be in chunk.entries["block_entities"].items}
             self.assertEqual(bes["minecraft:comparator"].entries["OutputSignal"].value, 10)
-            chest_items = bes["minecraft:chest"].entries["Items"].items
-            self.assertEqual(len(chest_items), 18)
-            self.assertEqual(chest_items[0].entries["count"].value, 1)
-            self.assertEqual(chest_items[0].entries["id"].value, "minecraft:wooden_shovel")
+            barrel_items = bes["minecraft:barrel"].entries["Items"].items
+            self.assertEqual(len(barrel_items), 18)
+            self.assertEqual(barrel_items[0].entries["count"].value, 1)
+            self.assertEqual(barrel_items[0].entries["id"].value, "minecraft:wooden_shovel")
 
         sim.close()
 
