@@ -17,9 +17,11 @@ from circuits.lib.arithmetic.dense_adder import build_dense_alu_core
 from circuits.lib.dense_mux import build_dense_mux
 from circuits.stdcells.library import build_default_stdcell_library
 from rsceda.eda.compiler import compile_netlist_3d
-from rsceda.eda.macro_router import MacroNet, MacroPin, route_macros_3d
+from rsceda.eda.config import MacroFlowConfig
+from rsceda.eda.macro_flow import run_macro_flow
+from rsceda.eda.macro_router import MacroNet, MacroPin
 from rsceda.eda.netlist import Netlist
-from rsceda.hdl.harness import horizontal_lever_keepout
+from rsceda.hdl.keepout import io_keepout
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
 
@@ -294,27 +296,27 @@ def build_dense_alu(width: int = 8) -> Module:
         nets.append(MacroNet(f"res_{i}", om_y[i], [res_out_pins[i], zr_x[i]]))
     nets.append(MacroNet("zero", MacroPin.from_port(zero_u, "zero", m), [zero_out_pin]))
 
-    reserved: set[Vec3] = set()
-    for pin in (*a_in_pins, *b_in_pins, *op_in_pins):
-        reserved.update(horizontal_lever_keepout(pin.pos, pin.signal_dir))
-    for pin in (*res_out_pins, zero_out_pin):
-        for dist in (1, 2):
-            lamp_space = pin.pos.offset(pin.signal_dir, dist)
-            reserved.update((lamp_space, lamp_space.down()))
+    reserved = io_keepout(
+        input_pins=[(pin.pos, pin.signal_dir) for pin in (*a_in_pins, *b_in_pins, *op_in_pins)],
+        output_pins=[(pin.pos, pin.signal_dir) for pin in (*res_out_pins, zero_out_pin)],
+    )
 
-    res = route_macros_3d(
+    flow_res = run_macro_flow(
         m,
         nets,
-        margin_x=2,
-        margin_y=2,
-        margin_z=1,
-        max_iters=50,
-        max_expansions=100_000,
-        optimize_glass=True,
-        extra_reserved_air=reserved,
+        config=MacroFlowConfig.fixed_margin(
+            2,
+            2,
+            1,
+            margin_y_bottom=2,
+            max_iters=50,
+            max_expansions=100_000,
+        ),
+        keepout=reserved,
     )
-    if not res.success:
-        raise RuntimeError(f"build_dense_alu(8) 3D macro routing failed: {res}")
+    if not flow_res.success:
+        raise RuntimeError(f"build_dense_alu(8) 3D macro routing failed: {flow_res}")
+    m = flow_res.module
 
     m.add_bus("a", [p.pos for p in a_in_pins], PortDirection.INPUT, signal_dir=Direction.EAST)
     m.add_bus("b", [p.pos for p in b_in_pins], PortDirection.INPUT, signal_dir=Direction.EAST)

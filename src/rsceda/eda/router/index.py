@@ -129,7 +129,7 @@ class VoxelIndex:
             net_mask = array.array("B", base_mask)
             local_dirty: set[Vec3] = set()
             seed_pts: list[Vec3] = [spec.driver.access_pos, spec.driver.pin_pos]
-            for fn in self.net_allowed_driver_nets.get(spec.name, ()):
+            for fn in sorted(self.net_allowed_driver_nets.get(spec.name, ())):
                 seed_pts.extend(fnet_positions.get(fn, ()))
             for sk in spec.sinks:
                 seed_pts.append(sk.access_pos)
@@ -154,7 +154,7 @@ class VoxelIndex:
                 net_mask[v] = m
             self._net_hard_ok[spec.name] = net_mask
             drv_vs: list[tuple[int, int]] = []
-            for fn in self.net_allowed_driver_nets.get(spec.name, ()):
+            for fn in sorted(self.net_allowed_driver_nets.get(spec.name, ())):
                 for fp in fnet_positions.get(fn, ()):
                     if self.in_bounds(fp.x, fp.y, fp.z):
                         fb = self.fixed_blocks[fp]

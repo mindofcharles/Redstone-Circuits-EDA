@@ -13,6 +13,11 @@ from rsceda.hdl.harness import (
     WaveformRecorder,
     render_layer_ascii,
 )
+from rsceda.hdl.keepout import (
+    horizontal_lever_keepout,
+    io_keepout,
+    output_lamp_keepout,
+)
 from rsceda.hdl.module import (
     Bus,
     CollisionError,
@@ -49,7 +54,10 @@ __all__ = [
     "RouteResult",
     "WaveformRecorder",
     "connect_abutted_bus_z",
+    "horizontal_lever_keepout",
+    "io_keepout",
     "measure_occupancy",
+    "output_lamp_keepout",
     "place_face_abutted",
     "place_glass_ladder",
     "place_staircase",

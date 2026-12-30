@@ -458,6 +458,32 @@ class Module:
         self._instances[inst_name] = instance
         return instance
 
+    def clone(self, name: str | None = None) -> Module:
+        """Return an independent copy of this module including blocks, nets, ports, and instances."""
+        cloned = Module(self.name if name is None else name)
+        cloned._blocks = dict(self._blocks)
+        cloned._owners = dict(self._owners)
+        cloned._nets = dict(self._nets)
+        cloned._ports = dict(self._ports)
+        cloned._buses = dict(self._buses)
+        cloned._instances = {
+            iname: PlacedInstance(
+                name=inst.name,
+                module_name=inst.module_name,
+                origin=inst.origin,
+                rot_cw=inst.rot_cw,
+                mirror_x=inst.mirror_x,
+                mirror_z=inst.mirror_z,
+                ports=dict(inst.ports),
+                buses=dict(inst.buses),
+                lo=inst.lo,
+                hi=inst.hi,
+            )
+            for iname, inst in self._instances.items()
+        }
+        cloned._allowed_net_pairs = set(self._allowed_net_pairs)
+        return cloned
+
     def to_world(
         self,
         *,

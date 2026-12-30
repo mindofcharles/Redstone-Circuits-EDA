@@ -13,7 +13,9 @@ from circuits.cpu8.sw.isa import Opcode
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
 from circuits.stdcells.library import build_default_stdcell_library
 from rsceda.eda.compiler import compile_netlist_3d
-from rsceda.eda.macro_router import MacroNet, MacroPin, route_macros_3d
+from rsceda.eda.config import MacroFlowConfig
+from rsceda.eda.macro_flow import run_macro_flow
+from rsceda.eda.macro_router import MacroNet, MacroPin
 from rsceda.eda.netlist import Netlist
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
@@ -215,19 +217,22 @@ def build_cpu8_control_v3() -> Module:
         assert d is not None
         reserved.add(p.offset(d))
 
-    res = route_macros_3d(
+    flow_res = run_macro_flow(
         m,
         nets,
-        margin_x=2,
-        margin_y=3,
-        margin_z=2,
-        max_iters=45,
-        max_expansions=60_000,
-        optimize_glass=True,
-        extra_reserved_air=reserved,
+        config=MacroFlowConfig.fixed_margin(
+            2,
+            3,
+            2,
+            margin_y_bottom=2,
+            max_iters=45,
+            max_expansions=60_000,
+        ),
+        keepout=reserved,
     )
-    if not res.success:
-        raise RuntimeError(f"build_cpu8_control_v3 routing failed: {res}")
+    if not flow_res.success:
+        raise RuntimeError(f"build_cpu8_control_v3 routing failed: {flow_res}")
+    m = flow_res.module
 
     # Expose inputs
     m.add_bus("opcode", rom.bus_positions("addr"), PortDirection.INPUT, signal_dir=Direction.SOUTH)

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Sequence
+
 from rsceda.eda.glass_opt import optimize_glass_supports
 from rsceda.eda.netlist import Netlist
+from rsceda.eda.passes import PostOptContext, PostOptPass
 from rsceda.eda.placer import PlacementResult
 from rsceda.eda.router import RouteNetSpec, RoutingResult, TerminalPin
 from rsceda.hdl.module import Module, PortDirection
@@ -98,6 +101,8 @@ def materialize_module(
     routing: RoutingResult,
     *,
     optimize_glass: bool = True,
+    post_passes: Sequence[PostOptPass] | None = None,
+    post_metrics: dict[str, object] | None = None,
 ) -> Module:
     """Combine placed standard cells and routed 3D wires into a normalized ``Module``."""
     m = Module(f"eda_{netlist.name}")
@@ -176,7 +181,13 @@ def materialize_module(
                 signal_dirs=dirs,
             )
 
-    if optimize_glass:
+    if post_passes is not None:
+        ctx = PostOptContext(protected_glass=protected_glass, segment_map=seg_map)
+        for opt_pass in post_passes:
+            opt_pass(m, ctx)
+        if post_metrics is not None:
+            post_metrics.update(ctx.metrics)
+    elif optimize_glass:
         optimize_glass_supports(m, protected_glass=protected_glass, segment_map=seg_map)
 
     bounds = m.bounds()

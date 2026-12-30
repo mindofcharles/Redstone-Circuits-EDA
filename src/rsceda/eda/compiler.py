@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from typing import Sequence
 
+from rsceda.eda.config import CellFlowConfig, PlaceConfig, RouteConfig
 from rsceda.eda.materialize import (
     build_route_specs,
     count_dead_end_wires,
     materialize_module,
 )
 from rsceda.eda.netlist import Netlist
+from rsceda.eda.passes import PostOptPass
 from rsceda.eda.placer import PlacementResult, estimate_compact_box, place_3d_compact
 from rsceda.eda.router import RoutingResult, route_3d_pathfinder
 from rsceda.eda.stdcell import StdCellLibrary
@@ -43,6 +46,7 @@ class CompileResult:
     placement: PlacementResult
     routing: RoutingResult
     stats: CompileStats
+    metrics: dict[str, object] = field(default_factory=dict)
 
 
 def _try_compile_box(
@@ -50,16 +54,10 @@ def _try_compile_box(
     lib: StdCellLibrary,
     *,
     box: tuple[int, int, int],
-    io_layout: str,
-    sa_steps: int,
-    max_route_iters: int,
-    max_expansions: int,
-    seed: int,
-    spread_weight: float,
-    min_cell_gap_x: int,
-    min_cell_gap_z: int,
+    place_cfg: PlaceConfig,
+    route_cfg: RouteConfig,
     attempt_num: int,
-    optimize_glass: bool,
+    post_passes: Sequence[PostOptPass],
     congestion_hotspots: list[Vec3] | None = None,
     hotspot_nets: set[str] | None = None,
 ) -> tuple[CompileResult | None, str, list[Vec3], list[str]]:
@@ -69,12 +67,12 @@ def _try_compile_box(
         netlist,
         lib,
         box=(cur_w, cur_h, cur_d),
-        io_layout=io_layout,
-        sa_steps=sa_steps,
-        seed=seed,
-        spread_weight=spread_weight,
-        min_cell_gap_x=min_cell_gap_x,
-        min_cell_gap_z=min_cell_gap_z,
+        io_layout=place_cfg.io_layout,
+        sa_steps=place_cfg.sa_steps,
+        seed=place_cfg.seed,
+        spread_weight=place_cfg.spread_weight,
+        min_cell_gap_x=place_cfg.min_cell_gap_x,
+        min_cell_gap_z=place_cfg.min_cell_gap_z,
         congestion_hotspots=congestion_hotspots,
         hotspot_nets=hotspot_nets,
     )
@@ -106,8 +104,10 @@ def _try_compile_box(
         fixed_nets=fixed_nets,
         fixed_couplings=fixed_couplings,
         net_specs=specs,
-        max_iters=max_route_iters,
-        max_expansions=max_expansions,
+        max_iters=route_cfg.max_iters,
+        max_expansions=route_cfg.max_expansions,
+        driver_pin_only=route_cfg.driver_pin_only,
+        repair_congestion=route_cfg.repair_congestion,
     )
     if not routing.success:
         return (
@@ -120,7 +120,15 @@ def _try_compile_box(
             routing.failed_nets,
         )
 
-    mod = materialize_module(netlist, placement, routing, optimize_glass=optimize_glass)
+    post_metrics: dict[str, object] = {}
+    mod = materialize_module(
+        netlist,
+        placement,
+        routing,
+        optimize_glass=False,
+        post_passes=post_passes,
+        post_metrics=post_metrics,
+    )
     mod.to_world(validate=True, verify_crosstalk=True)
     bounds = mod.bounds()
     assert bounds is not None
@@ -143,13 +151,25 @@ def _try_compile_box(
         glass_blocks=glass_b,
         direct_io_nets=len(placement.direct_nets),
     )
-    return CompileResult(module=mod, placement=placement, routing=routing, stats=stats), "", [], []
+    return (
+        CompileResult(
+            module=mod,
+            placement=placement,
+            routing=routing,
+            stats=stats,
+            metrics=post_metrics,
+        ),
+        "",
+        [],
+        [],
+    )
 
 
 def compile_netlist_3d(
     netlist: Netlist,
     lib: StdCellLibrary,
     *,
+    config: CellFlowConfig | None = None,
     box: tuple[int, int, int] | None = None,
     io_layout: str = "free_6face",
     sa_steps: int = 750,
@@ -160,53 +180,92 @@ def compile_netlist_3d(
     tighten: bool = False,
     tighten_rounds: int = 3,
     optimize_glass: bool = True,
+    post_passes: Sequence[PostOptPass] | None = None,
     verify_vectors: list[dict[str, int]] | None = None,
 ) -> CompileResult:
-    """Automatically place, route, glass-optimize, and verify a ``Netlist`` into a 3D ``Module``."""
+    """Automatically place, route, optimize, and verify a ``Netlist`` into a 3D ``Module``."""
+    if config is not None:
+        cfg = (
+            replace(config, post_passes=tuple(post_passes))
+            if post_passes is not None
+            else config
+        )
+    else:
+        cfg = CellFlowConfig(
+            box=box,
+            place=PlaceConfig(io_layout=io_layout, sa_steps=sa_steps, seed=seed),
+            route=RouteConfig(
+                max_iters=max_route_iters,
+                max_expansions=max_expansions,
+                driver_pin_only=False,
+                repair_congestion=False,
+            ),
+            max_attempts=max_attempts,
+            tighten=tighten,
+            tighten_rounds=tighten_rounds,
+            optimize_glass=optimize_glass,
+            post_passes=tuple(post_passes) if post_passes is not None else (),
+        )
+
+    if cfg.route.strategy != "pathfinder_3d":
+        raise ValueError(
+            f"Unsupported cell routing strategy {cfg.route.strategy!r} "
+            "(expected 'pathfinder_3d')"
+        )
+
     netlist.validate(lib)
+    base_place = cfg.place
+    base_route = cfg.route
+    eff_passes = cfg.effective_post_passes()
     cur_w, cur_h, cur_d = (
-        box if box is not None else estimate_compact_box(netlist, lib, io_layout=io_layout)
+        cfg.box
+        if cfg.box is not None
+        else estimate_compact_box(netlist, lib, io_layout=base_place.io_layout)
     )
 
     best: CompileResult | None = None
     last_err = ""
-    for attempt in range(1, max_attempts + 1):
-        spread_w = 3.5 if attempt <= 2 else (8.0 if attempt <= 5 else 15.0)
-        gap_x = 0 if attempt <= 3 else (1 if attempt <= 6 else 2)
-        gap_z = 0 if attempt <= 4 else 1
+    for attempt in range(1, cfg.max_attempts + 1):
+        spread_w = (
+            base_place.spread_weight
+            if attempt <= 2
+            else (max(base_place.spread_weight, 8.0) if attempt <= 5 else max(base_place.spread_weight, 15.0))
+        )
+        gap_x = max(base_place.min_cell_gap_x, 0 if attempt <= 3 else (1 if attempt <= 6 else 2))
+        gap_z = max(base_place.min_cell_gap_z, 0 if attempt <= 4 else 1)
+        trial_place = replace(
+            base_place,
+            seed=base_place.seed + attempt - 1,
+            spread_weight=spread_w,
+            min_cell_gap_x=gap_x,
+            min_cell_gap_z=gap_z,
+        )
         res, err, hotspots, f_nets = _try_compile_box(
             netlist,
             lib,
             box=(cur_w, cur_h, cur_d),
-            io_layout=io_layout,
-            sa_steps=sa_steps,
-            max_route_iters=max_route_iters,
-            max_expansions=max_expansions,
-            seed=seed + attempt - 1,
-            spread_weight=spread_w,
-            min_cell_gap_x=gap_x,
-            min_cell_gap_z=gap_z,
+            place_cfg=trial_place,
+            route_cfg=base_route,
             attempt_num=attempt,
-            optimize_glass=optimize_glass,
+            post_passes=eff_passes,
         )
         if res is not None:
             best = res
             break
         if hotspots and len(f_nets) <= 2:
+            retry_place = replace(
+                trial_place,
+                seed=base_place.seed + attempt * 17 + 3,
+                spread_weight=spread_w + 3.0,
+            )
             res2, err2, _, _ = _try_compile_box(
                 netlist,
                 lib,
                 box=(cur_w, cur_h, cur_d),
-                io_layout=io_layout,
-                sa_steps=sa_steps,
-                max_route_iters=max_route_iters,
-                max_expansions=max_expansions,
-                seed=seed + attempt * 17 + 3,
-                spread_weight=spread_w + 3.0,
-                min_cell_gap_x=gap_x,
-                min_cell_gap_z=gap_z,
+                place_cfg=retry_place,
+                route_cfg=base_route,
                 attempt_num=attempt,
-                optimize_glass=optimize_glass,
+                post_passes=eff_passes,
                 congestion_hotspots=hotspots,
                 hotspot_nets=set(f_nets),
             )
@@ -224,13 +283,15 @@ def compile_netlist_3d(
             cur_h += 1 if cur_h <= 10 else 2
 
     if best is None:
-        raise RuntimeError(f"compile_netlist_3d failed after {max_attempts} attempts: {last_err}")
+        raise RuntimeError(
+            f"compile_netlist_3d failed after {cfg.max_attempts} attempts: {last_err}"
+        )
 
-    if tighten and tighten_rounds > 0:
-        shrink_iters = min(max_route_iters, 28)
-        shrink_sa = min(sa_steps, 450)
+    if cfg.tighten and cfg.tighten_rounds > 0:
+        shrink_route = replace(base_route, max_iters=min(base_route.max_iters, 28))
+        shrink_sa = min(base_place.sa_steps, 450)
         failed_boxes: set[tuple[int, int, int]] = set()
-        for rnd in range(tighten_rounds):
+        for rnd in range(cfg.tighten_rounds):
             bw, bh, bd = best.stats.size.x, best.stats.size.y, best.stats.size.z
             candidates: list[tuple[int, int, int]] = []
             axes = sorted(((0, bw), (2, bd), (1, int(bh * 1.35))), key=lambda a: -a[1])
@@ -265,36 +326,36 @@ def compile_netlist_3d(
                 candidates.append(cand1)
             improved = False
             for cand in candidates:
+                shrink_place = replace(
+                    base_place,
+                    sa_steps=shrink_sa,
+                    seed=base_place.seed + 100 + rnd * 7,
+                    spread_weight=3.5,
+                    min_cell_gap_x=0,
+                    min_cell_gap_z=0,
+                )
                 c_res, _, c_hot, c_fn = _try_compile_box(
                     netlist,
                     lib,
                     box=cand,
-                    io_layout=io_layout,
-                    sa_steps=shrink_sa,
-                    max_route_iters=shrink_iters,
-                    max_expansions=max_expansions,
-                    seed=seed + 100 + rnd * 7,
-                    spread_weight=3.5,
-                    min_cell_gap_x=0,
-                    min_cell_gap_z=0,
+                    place_cfg=shrink_place,
+                    route_cfg=shrink_route,
                     attempt_num=best.stats.attempts,
-                    optimize_glass=optimize_glass,
+                    post_passes=eff_passes,
                 )
                 if c_res is None and c_hot and len(c_fn) <= 2:
                     c_res, _, _, _ = _try_compile_box(
                         netlist,
                         lib,
                         box=cand,
-                        io_layout=io_layout,
-                        sa_steps=shrink_sa,
-                        max_route_iters=shrink_iters,
-                        max_expansions=max_expansions,
-                        seed=seed + 200 + rnd * 13,
-                        spread_weight=5.5,
-                        min_cell_gap_x=0,
-                        min_cell_gap_z=0,
+                        place_cfg=replace(
+                            shrink_place,
+                            seed=base_place.seed + 200 + rnd * 13,
+                            spread_weight=5.5,
+                        ),
+                        route_cfg=shrink_route,
                         attempt_num=best.stats.attempts,
-                        optimize_glass=optimize_glass,
+                        post_passes=eff_passes,
                         congestion_hotspots=c_hot,
                         hotspot_nets=set(c_fn),
                     )

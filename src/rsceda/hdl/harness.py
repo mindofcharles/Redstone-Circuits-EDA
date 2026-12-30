@@ -5,17 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Iterable, Protocol
 
+from rsceda.hdl.keepout import horizontal_lever_keepout
 from rsceda.hdl.module import Bus, Module, Port, PortDirection
 from rsceda.sim.simulator import Simulator
-from rsceda.sim.types import ALL_DIRECTIONS, Block, BlockType, ComparatorMode, Direction, Vec3, as_vec3
+from rsceda.sim.types import Block, BlockType, ComparatorMode, Direction, Vec3, as_vec3
 from rsceda.sim.world import World
-
-
-def horizontal_lever_keepout(pin: Vec3, signal_dir: Direction) -> set[Vec3]:
-    """Reserve the lever and adjacent blocks it or its floor/wall mount can power."""
-    lever = pin.offset(signal_dir.opposite)
-    anchors = (lever, lever.down(), lever.offset(signal_dir.opposite))
-    return set(anchors) | {pos.offset(direction) for pos in anchors for direction in ALL_DIRECTIONS}
 
 
 class SimulatorProtocol(Protocol):

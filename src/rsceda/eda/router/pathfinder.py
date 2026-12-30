@@ -306,7 +306,7 @@ def _run_pathfinder_loop(
         if repair_congestion:
             for name, rn in routed.items():
                 inverse = f"inv:{name}"
-                for pos in rn.inverted:
+                for pos in sorted(rn.inverted):
                     for direction in HORIZONTAL_DIRECTIONS:
                         receiver = pos.offset(direction)
                         diode = world.get_block(receiver)
@@ -343,7 +343,7 @@ def _run_pathfinder_loop(
 
         cut_issues = 0
         for name, rn in routed.items():
-            for low_p in rn.no_solid_above:
+            for low_p in sorted(rn.no_solid_above):
                 ceil_p = low_p.up()
                 if m.get_block(ceil_p).kind is BlockType.SOLID:
                     cut_issues += 1
@@ -490,7 +490,9 @@ def _run_pathfinder_loop(
             hotspot_scores[sp.driver.access_pos] = hotspot_scores.get(sp.driver.access_pos, 0.0) + 10.0
             for sk in sp.sinks:
                 hotspot_scores[sk.access_pos] = hotspot_scores.get(sk.access_pos, 0.0) + 10.0
-    top_hotspots = [p for p, _ in sorted(hotspot_scores.items(), key=lambda kv: -kv[1])[:12]]
+    top_hotspots = [
+        p for p, _ in sorted(hotspot_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    ]
     return RoutingResult(
         success=False,
         routed_nets=routed,

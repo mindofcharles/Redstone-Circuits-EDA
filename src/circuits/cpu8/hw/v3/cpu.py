@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from copy import copy
-
 from circuits.cpu8.hw.context import Cpu8LayoutInfo
 from circuits.cpu8.hw.v3.control import (
     CTRL_ROM_V3_WORDS,
@@ -40,8 +38,10 @@ from circuits.lib.memory.dense_binary_ram import build_dense_binary_ram
 from circuits.lib.memory.dense_binary_ram_banked import build_dense_binary_ram_banked
 from circuits.lib.memory.dense_binary_regfile import build_dense_binary_regfile
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
-from rsceda.eda.macro_router import MacroNet, MacroPin, route_macros_3d
-from rsceda.hdl.harness import horizontal_lever_keepout
+from rsceda.eda.config import MacroFlowConfig
+from rsceda.eda.macro_flow import run_macro_flow
+from rsceda.eda.macro_router import MacroNet, MacroPin
+from rsceda.hdl.keepout import io_keepout
 from rsceda.hdl.module import Module, PlacedInstance, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
 
@@ -85,6 +85,7 @@ def build_cpu8_v3(
     *,
     ram_words: int = 16,
     rom_words: int | None = None,
+    flow: MacroFlowConfig | None = None,
 ) -> tuple[Module, Cpu8LayoutInfo]:
     """Build the ultra-dense 3D macro-routed RedCore-8 v3 CPU.
 
@@ -380,49 +381,35 @@ def build_cpu8_v3(
     )
 
     # Reserve space for levers, display lamps, and the optional external clock.
-    reserved: set[Vec3] = set()
-    for pin in (clk_ext, rst_ext):
-        reserved.update(horizontal_lever_keepout(pin.pos, pin.signal_dir))
-    for pin in (*pc_out_pins, *io_out_pins, halted_ext):
-        for dist in (1, 2):
-            lamp_space = pin.pos.offset(pin.signal_dir, dist)
-            reserved.update((lamp_space, lamp_space.down()))
+    reserved = io_keepout(
+        input_pins=[(pin.pos, pin.signal_dir) for pin in (clk_ext, rst_ext)],
+        output_pins=[
+            (pin.pos, pin.signal_dir)
+            for pin in (*pc_out_pins, *io_out_pins, halted_ext)
+        ],
+    )
 
-    margins = [(2, 1, 1, 2), (3, 2, 2, 2), (4, 1, 2, 2)]
-    if eff_rom_words == 16 and ram_words == 16:
-        margins[:0] = [(0, 0, 0, 1), (1, 0, 0, 1)]
-    for mx, my, mz, bottom in margins:
-        # The router inserts pin buffers before searching. Retry from the
-        # same placement so a failed pass cannot leave those buffers behind.
-        trial = copy(m)
-        trial._blocks = m._blocks.copy()
-        trial._nets = m._nets.copy()
-        trial._owners = m._owners.copy()
-        trial._allowed_net_pairs = m._allowed_net_pairs.copy()
-        res = route_macros_3d(
-            trial,
-            nets,
-            margin_x=mx,
-            margin_y=my,
-            margin_z=mz,
-            margin_y_bottom=bottom,
-            max_iters=120,
-            max_expansions=200_000,
-            optimize_glass=True,
-            extra_reserved_air=reserved,
+    if flow is not None:
+        flow_cfg = flow
+    elif eff_rom_words == 16 and ram_words == 16:
+        flow_cfg = MacroFlowConfig.dense()
+    else:
+        flow_cfg = MacroFlowConfig.dense(
+            margin_schedule=((2, 1, 1, 2), (3, 2, 2, 2), (4, 1, 2, 2))
         )
-        if res.success:
-            m = trial
-            break
-    if not res.success:
-        raise RuntimeError(f"build_cpu8_v3 3D macro routing failed: {res}")
+
+    flow_res = run_macro_flow(m, nets, config=flow_cfg, keepout=reserved)
+    if not flow_res.success:
+        raise RuntimeError(f"build_cpu8_v3 3D macro routing failed: {flow_res}")
+    m = flow_res.module
 
     m.add_port("clk", clk_ext.pos, PortDirection.INPUT, signal_dir=clk_ext.signal_dir)
     m.add_port("rst", rst_ext.pos, PortDirection.INPUT, signal_dir=rst_ext.signal_dir)
     m.add_bus("pc", [p.pos for p in pc_out_pins], PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     m.add_bus("io_out", [p.pos for p in io_out_pins], PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     m.add_port("halted", halted_ext.pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
-    m.to_world(validate=True, verify_crosstalk=True)
+    if not flow_cfg.verify_crosstalk:
+        m.to_world(validate=True, verify_crosstalk=True)
 
     info = Cpu8LayoutInfo(
         rom_words=eff_rom_words,

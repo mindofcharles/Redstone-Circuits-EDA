@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from rsceda.eda.glass_opt import optimize_glass_supports
+from rsceda.eda.passes import PostOptContext
 from rsceda.eda.router import (
     RouteNetSpec,
     TerminalPin,
@@ -207,6 +208,9 @@ def route_macros_3d(
     max_expansions: int = 80_000,
     optimize_glass: bool = True,
     extra_reserved_air: set[Vec3] | None = None,
+    driver_pin_only: bool = True,
+    repair_congestion: bool = True,
+    post_context: PostOptContext | None = None,
 ) -> MacroRouteResult:
     """Route inter-macro 3D Redstone wires directly inside ``parent`` using PathFinder A*.
 
@@ -401,8 +405,8 @@ def route_macros_3d(
         extra_reserved_air=shifted_reserved,
         # A macro can label wires on both sides of its output repeater with
         # the same net. Make the pin the only allowed contact with that net.
-        driver_pin_only=True,
-        repair_congestion=True,
+        driver_pin_only=driver_pin_only,
+        repair_congestion=repair_congestion,
     )
     box_size = Vec3(width, height, depth)
     if not routing.success:
@@ -443,6 +447,10 @@ def route_macros_3d(
                 pocket = sk.pin_pos.down().add(inv_shift)
                 for hd in HORIZONTAL_DIRECTIONS:
                     protected_glass.add(pocket.offset(hd))
+
+    if post_context is not None:
+        post_context.protected_glass.update(protected_glass)
+        post_context.segment_map.update(seg_map)
 
     if optimize_glass:
         optimize_glass_supports(parent, protected_glass=protected_glass, segment_map=seg_map)
