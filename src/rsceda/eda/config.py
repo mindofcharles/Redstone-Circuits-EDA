@@ -16,6 +16,12 @@ DEFAULT_MACRO_MARGINS: tuple[MarginSpec, ...] = (
     (4, 1, 2, 2),
 )
 
+DEFAULT_AUTO_MACRO_MARGINS: tuple[MarginSpec, ...] = (
+    (2, 2, 2, 2),
+    (3, 2, 3, 2),
+    (4, 3, 4, 2),
+)
+
 
 def _resolve_post_passes(
     optimize_glass: bool,
@@ -119,6 +125,7 @@ class MacroFlowConfig:
     """End-to-end configuration for hierarchical 3D macro assembly and routing."""
 
     placer: str = "manual"
+    macro_gap: tuple[int, int, int] = (5, 3, 5)
     margin_schedule: tuple[MarginSpec, ...] = DEFAULT_MACRO_MARGINS
     route: RouteConfig = RouteConfig()
     optimize_glass: bool = True
@@ -176,6 +183,58 @@ class MacroFlowConfig:
         )
 
     @classmethod
+    def auto_dense(
+        cls,
+        *,
+        macro_gap: tuple[int, int, int] = (5, 3, 5),
+        margin_schedule: tuple[MarginSpec, ...] = DEFAULT_AUTO_MACRO_MARGINS,
+        max_iters: int = 90,
+        max_expansions: int = 160_000,
+        post_passes: tuple[PostOptPass, ...] = (),
+    ) -> MacroFlowConfig:
+        """Auto-placed high-density macro flow for coordinate-free ``Design`` builds."""
+        return cls(
+            placer="auto_3d_pack",
+            macro_gap=macro_gap,
+            margin_schedule=margin_schedule,
+            route=RouteConfig(
+                max_iters=max_iters,
+                max_expansions=max_expansions,
+                driver_pin_only=True,
+                repair_congestion=True,
+            ),
+            optimize_glass=True,
+            verify_crosstalk=True,
+            post_passes=post_passes,
+        )
+
+    @classmethod
+    def auto_fast(
+        cls,
+        *,
+        macro_gap: tuple[int, int, int] = (6, 3, 6),
+        margin_schedule: tuple[MarginSpec, ...] = ((3, 2, 3, 2), (4, 3, 4, 2)),
+        max_iters: int = 60,
+        max_expansions: int = 100_000,
+        post_passes: tuple[PostOptPass, ...] = (),
+    ) -> MacroFlowConfig:
+        """Faster auto-placed macro flow with generous routing corridors."""
+        return cls(
+            placer="auto_3d_pack",
+            macro_gap=macro_gap,
+            margin_schedule=margin_schedule,
+            route=RouteConfig(
+                max_iters=max_iters,
+                max_expansions=max_expansions,
+                driver_pin_only=True,
+                repair_congestion=True,
+            ),
+            optimize_glass=True,
+            verify_crosstalk=True,
+            post_passes=post_passes,
+        )
+
+    @classmethod
     def fixed_margin(
         cls,
         margin_x: int,
@@ -206,6 +265,7 @@ class MacroFlowConfig:
 
 __all__ = [
     "CellFlowConfig",
+    "DEFAULT_AUTO_MACRO_MARGINS",
     "DEFAULT_MACRO_MARGINS",
     "MacroFlowConfig",
     "MarginSpec",
