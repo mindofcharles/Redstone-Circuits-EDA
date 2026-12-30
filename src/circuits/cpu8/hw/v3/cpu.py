@@ -27,22 +27,13 @@ from circuits.cpu8.hw.v3.control import (
     _CTRL_ROM_V3_WIDTH,
     _build_ctrl_gate_macros,
 )
-from circuits.lib.arithmetic.dense_adder import build_dense_adder
-from circuits.lib.arithmetic.dense_alu import build_dense_alu
-from circuits.lib.dense_mux import build_dense_mux
-from circuits.lib.memory.dense_binary_latch import (
-    build_dense_binary_latch,
-    build_dense_binary_register,
-)
-from circuits.lib.memory.dense_binary_ram import build_dense_binary_ram
-from circuits.lib.memory.dense_binary_ram_banked import build_dense_binary_ram_banked
-from circuits.lib.memory.dense_binary_regfile import build_dense_binary_regfile
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
+from circuits.lib.tech import DEFAULT_TECH, CircuitTech
 from rsceda.eda.config import MacroFlowConfig
 from rsceda.eda.macro_flow import run_macro_flow
 from rsceda.eda.macro_router import MacroNet, MacroPin
 from rsceda.hdl.keepout import io_keepout
-from rsceda.hdl.module import Module, PlacedInstance, PortDirection
+from rsceda.hdl.module import CollisionError, Module, PlacedInstance, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
 
 
@@ -80,11 +71,27 @@ def _add_ext_repeater(
     return MacroPin(pos=pos, signal_dir=direction, cell_net=net, is_primary_io=False)
 
 
+def _place_stacked_above(
+    parent: Module,
+    sub: Module,
+    x_target: int,
+    base_hi_y: int,
+    z_target: int,
+    name: str,
+) -> PlacedInstance:
+    """Place ``sub`` flush at ``base_hi_y`` when geometries interlock, else at ``base_hi_y + 1``."""
+    try:
+        return _place_norm(parent, sub, (x_target, base_hi_y, z_target), name)
+    except CollisionError:
+        return _place_norm(parent, sub, (x_target, base_hi_y + 1, z_target), name)
+
+
 def build_cpu8_v3(
     program: list[int] | tuple[int, ...],
     *,
     ram_words: int = 16,
     rom_words: int | None = None,
+    tech: CircuitTech | None = None,
     flow: MacroFlowConfig | None = None,
 ) -> tuple[Module, Cpu8LayoutInfo]:
     """Build the ultra-dense 3D macro-routed RedCore-8 v3 CPU.
@@ -117,65 +124,79 @@ def build_cpu8_v3(
     # =========================================================================
     # 1. Build compact vertical-stack binary & hierarchical 3D submodules
     # =========================================================================
-    rom_banks = 1 if eff_rom_words <= 16 else (2 if eff_rom_words <= 32 else 4)
-    rom_unit = build_dense_binary_rom(padded_prog, 16, banks=rom_banks)
-    ram_unit = (
-        build_dense_binary_ram(ram_words, 8)
-        if ram_words <= 16
-        else build_dense_binary_ram_banked(ram_words, 8, banks=max(2, ram_words // 16))
-    )
-    rf_unit = build_dense_binary_regfile(8, 8, zero_reg=True)
+    active_tech = DEFAULT_TECH if tech is None else tech
+    rom_unit = active_tech.rom(padded_prog, 16)
+    ram_unit = active_tech.ram(ram_words, 8)
+    rf_unit = active_tech.regfile(8, 8, zero_reg=True)
     ctrl_rom_unit = build_dense_binary_rom(CTRL_ROM_V3_WORDS, _CTRL_ROM_V3_WIDTH)
     we_unit, br_unit = _build_ctrl_gate_macros()
-    alu_unit = build_dense_alu(8)
-    add_unit = build_dense_adder(8)
-    mux3_unit = build_dense_mux(3, 8)
-    mux4_unit = build_dense_mux(4, 8)
-    reg_unit = build_dense_binary_register(8, has_reset=True)
-    ir_unit = build_dense_binary_latch(16)
-    wd_unit = build_dense_binary_latch(8)
+    alu_unit = active_tech.alu(8)
+    add_unit = active_tech.adder(8)
+    mux3_unit = active_tech.mux(3, 8)
+    mux4_unit = active_tech.mux(4, 8)
+    reg_unit = active_tech.register(8, has_reset=True)
+    ir_unit = active_tech.latch(16)
+    wd_unit = active_tech.latch(8)
 
-    # Tall memories occupy successive slabs. Place the registers beside RAM and
-    # the arithmetic and writeback selectors over the register file.
+    # Tall memories occupy successive slabs computed dynamically from placed bounds.
+    # Registers stack beside RAM; arithmetic and writeback muxes sit over the register file.
     ctrl_inst = _place_norm(m, ctrl_rom_unit, (0, 0, 0), "ctrl_rom")
-    rom_inst = _place_norm(m, rom_unit, (0, 0, 9), "rom")
+    _, ctrl_hi = ctrl_inst.bounds()
+    z_rom = ctrl_hi.z + 3
+    rom_inst = _place_norm(m, rom_unit, (0, 0, z_rom), "rom")
     rom_lo, rom_hi = rom_inst.bounds()
     latch_x = rom_hi.x + 3
     ir_inst = _place_norm(m, ir_unit, (latch_x, 2, rom_lo.z + 1), "ir_latch")
-    wd_inst = _place_norm(m, wd_unit, (latch_x, 22, rom_lo.z + 1), "rf_wd_latch")
+    _, ir_hi = ir_inst.bounds()
+    wd_inst = _place_norm(m, wd_unit, (latch_x, ir_hi.y + 5, rom_lo.z + 1), "rf_wd_latch")
 
     z_s2 = rom_hi.z + 3
     ram_inst = _place_norm(m, ram_unit, (0, 0, z_s2), "ram")
     _, ram_hi = ram_inst.bounds()
     reg_x = ram_hi.x + 4
     pc_inst = _place_norm(m, reg_unit, (reg_x, 1, z_s2), "pc")
-    out_inst = _place_norm(m, reg_unit, (reg_x, 14, z_s2), "out_reg")
-    we_inst = _place_norm(m, we_unit, (reg_x + 1, 27, z_s2), "ctrl_we")
+    _, pc_hi = pc_inst.bounds()
+    out_inst = _place_norm(m, reg_unit, (reg_x, pc_hi.y + 4, z_s2), "out_reg")
+    _, out_hi = out_inst.bounds()
+    we_inst = _place_norm(m, we_unit, (reg_x + 1, out_hi.y + 4, z_s2), "ctrl_we")
+    _, we_hi = we_inst.bounds()
 
-    address_clearance = 2 if rom_banks > 1 or ram_words < 16 else 0
-    z_s3 = max(ram_hi.z + 3, z_s2 + 9) + address_clearance
+    rom_is_banked = (rom_hi.z - rom_lo.z + 1) > 10
+    address_clearance = 2 if rom_is_banked or ram_words < 16 else 0
+    z_s3 = max(ram_hi.z + 3, pc_hi.z + 1, out_hi.z + 1, we_hi.z + 1) + address_clearance
     rf_inst = _place_norm(m, rf_unit, (0, 0, z_s3), "rf")
     _, rf_hi = rf_inst.bounds()
-    wb_inst = _place_norm(m, mux4_unit, (0, 24, z_s3), "wb_mux4")
-    npc_inst = _place_norm(m, mux4_unit, (0, 24, z_s3 + 11), "npc_mux4")
-    alub_inst = _place_norm(m, mux3_unit, (0, 35, z_s3), "alub_mux3")
-    br_inst = _place_norm(m, br_unit, (rf_hi.x + 1, 34, z_s3 + 8), "ctrl_br")
+    y_mux_bot = rf_hi.y + 3
+    wb_inst = _place_norm(m, mux4_unit, (0, y_mux_bot, z_s3), "wb_mux4")
+    _, wb_hi = wb_inst.bounds()
+    npc_inst = _place_norm(m, mux4_unit, (0, y_mux_bot, wb_hi.z + 5), "npc_mux4")
+    _, npc_hi = npc_inst.bounds()
+    alub_inst = _place_stacked_above(m, mux3_unit, 0, wb_hi.y, z_s3, "alub_mux3")
 
     # Stagger the adders along Z and face the incrementer's input away
     # from the nearby PC outputs to leave both buses a routing approach.
     pc1_inst = _place_norm(m, add_unit, (rf_hi.x + 2, 1, z_s3 + 5), "pc1_add", rot_cw=3, mirror_z=True)
-    alu_lo, alu_hi = alu_unit.bounds()
+    _, pc1_hi = pc1_inst.bounds()
+    br_y = max(pc1_hi.y + 2, wb_hi.y - 1)
+    br_inst = _place_norm(m, br_unit, (rf_hi.x + 1, br_y, wb_hi.z + 2), "ctrl_br")
+    _, br_hi = br_inst.bounds()
+    alu_bounds = alu_unit.bounds()
+    assert alu_bounds is not None
+    alu_lo, alu_hi = alu_bounds
     alu_width = alu_hi.x - alu_lo.x + 1
-    branch_x = max(pc1_inst.bounds()[1].x + 1, alu_width + 2)
-    pcbr_inst = _place_norm(m, add_unit, (branch_x, 1, z_s3 + 21), "pcbr_add", rot_cw=1)
+    branch_x = max(pc1_hi.x + 1, alu_width + 2)
+    z_pcbr = max(pc1_hi.z - 1, npc_hi.z + 4)
+    pcbr_inst = _place_norm(m, add_unit, (branch_x, 1, z_pcbr), "pcbr_add", rot_cw=1)
     pc1_cin = pc1_inst.port("cin")
     m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
     m.allow_net_coupling("pc1_one", m._nets[pc1_cin.pos])
 
-    z_s4 = rf_hi.z + 3
+    z_s4 = max(rf_hi.z + 3, npc_hi.z + 3, br_hi.z + 2)
     alu_inst = _place_norm(m, alu_unit, (0, 0, z_s4), "alu")
 
-    _, cur_hi = m.bounds()
+    cur_bounds = m.bounds()
+    assert cur_bounds is not None
+    _, cur_hi = cur_bounds
     panel_x = cur_hi.x
     clk_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, rom_lo.z + 1), Direction.WEST, "bp_clk")
     rst_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, z_s2 + 1), Direction.WEST, "bp_rst")
@@ -196,7 +217,8 @@ def build_cpu8_v3(
         pc_q.append(data)
         pc_out_pins.append(MacroPin(junction, Direction.SOUTH, tap_net))
     io_out_pins = MacroPin.from_bus(out_inst, "q", m)
-    halted_ext = _add_ext_repeater(m, Vec3(panel_x, 40, z_s2 - 2), Direction.SOUTH, "ext_halted")
+    halted_y = max(ram_hi.y + 1, we_hi.y + 4)
+    halted_ext = _add_ext_repeater(m, Vec3(panel_x, halted_y, rom_hi.z + 1), Direction.SOUTH, "ext_halted")
 
     # Lock the instruction and writeback latches before the storage clock
     # reaches its rising edge, even when interconnect paths have unequal delay.

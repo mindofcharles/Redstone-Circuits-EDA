@@ -17,6 +17,21 @@ from circuits.lib.arithmetic import (
     build_unified_alu_core,
 )
 from circuits.lib.clock import build_clock_generator
+from circuits.lib.contracts import (
+    AdderSpec,
+    AluSpec,
+    BusExpectation,
+    ContractError,
+    LatchSpec,
+    ModuleContract,
+    MuxSpec,
+    PortExpectation,
+    RamSpec,
+    RegFileSpec,
+    RegisterSpec,
+    RomSpec,
+    assert_matches_contract,
+)
 from circuits.lib.dense_mux import build_dense_mux
 from circuits.lib.gates import (
     build_and_gate,
@@ -71,12 +86,35 @@ from circuits.lib.sliced import (
     build_sliced_register,
     build_sliced_shifter,
 )
+from circuits.lib.tech import (
+    DEFAULT_TECH,
+    CircuitTech,
+    ComponentOverride,
+    DenseTech,
+)
 
 __all__ = [
+    "AdderSpec",
     "AluOp",
+    "AluSpec",
+    "BusExpectation",
+    "CircuitTech",
+    "ComponentOverride",
+    "ContractError",
     "CrossbarResult",
     "DEFAULT_LAYOUT",
+    "DEFAULT_TECH",
+    "DenseTech",
+    "LatchSpec",
     "LayoutConfig",
+    "ModuleContract",
+    "MuxSpec",
+    "PortExpectation",
+    "RamSpec",
+    "RegFileSpec",
+    "RegisterSpec",
+    "RomSpec",
+    "assert_matches_contract",
     "build_alu",
     "build_alu_control_pla",
     "build_and_gate",

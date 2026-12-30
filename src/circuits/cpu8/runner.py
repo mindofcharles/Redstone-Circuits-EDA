@@ -6,11 +6,13 @@ from dataclasses import dataclass
 
 from circuits.lib.clock import build_clock_generator
 from circuits.lib.layout import LayoutConfig
+from circuits.lib.tech import CircuitTech
 from circuits.cpu8.sw.asm import assemble
 from circuits.cpu8.hw.cpu import Cpu8LayoutInfo, build_cpu8
 from circuits.cpu8.hw.v2 import build_cpu8_v2
 from circuits.cpu8.hw.v3 import build_cpu8_v3
 from circuits.cpu8.sw.isa import Cpu8ReferenceModel, Cpu8Snapshot
+from rsceda.eda.config import MacroFlowConfig
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
@@ -41,6 +43,8 @@ class Cpu8Runner:
         rom_words: int | None = None,
         layout: LayoutConfig | str | None = None,
         version: str = "v1",
+        tech: CircuitTech | None = None,
+        flow: MacroFlowConfig | None = None,
         verify_crosstalk: bool = False,
         validate: bool = True,
     ) -> None:
@@ -52,7 +56,11 @@ class Cpu8Runner:
         self.version = version
         if version == "v3":
             self.module, self.layout = build_cpu8_v3(
-                self.words, ram_words=ram_words, rom_words=rom_words
+                self.words,
+                ram_words=ram_words,
+                rom_words=rom_words,
+                tech=tech,
+                flow=flow,
             )
         elif version == "v2":
             self.module, self.layout = build_cpu8_v2(
@@ -172,6 +180,8 @@ def build_clocked_cpu8(
     rom_words: int | None = None,
     layout: LayoutConfig | str | None = None,
     version: str = "v1",
+    tech: CircuitTech | None = None,
+    flow: MacroFlowConfig | None = None,
 ) -> tuple[Module, Cpu8LayoutInfo]:
     """Wrap RedCore-8 with an internal ClockGenerator for autonomous self-clocked execution.
 
@@ -180,7 +190,13 @@ def build_clocked_cpu8(
     """
     words = assemble(program) if isinstance(program, str) else [w & 0xFFFF for w in program]
     if version == "v3":
-        cpu, info = build_cpu8_v3(words, ram_words=ram_words, rom_words=rom_words)
+        cpu, info = build_cpu8_v3(
+            words,
+            ram_words=ram_words,
+            rom_words=rom_words,
+            tech=tech,
+            flow=flow,
+        )
     elif version == "v2":
         cpu, info = build_cpu8_v2(words, ram_words=ram_words, rom_words=rom_words)
     elif version == "v1":
