@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from circuits.lib.memory.dense_binary_ram import build_dense_binary_ram
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
@@ -15,7 +16,7 @@ from rsceda.hdl.abutment import (
 )
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
-from rsceda.sim.types import Block, Direction, Vec3
+from rsceda.sim.types import Block, BlockType, Direction, Vec3
 
 
 def _build_dummy_bus_module(
@@ -43,6 +44,28 @@ def _build_dummy_bus_module(
 
 
 class TestGenericAbutmentAndMacroRouter(unittest.TestCase):
+    def test_torch_free_clock_routes_across_a_height_change(self) -> None:
+        for backend in ("native", "python"):
+            with self.subTest(backend=backend):
+                top = Module("torch_free_clock")
+                src = Vec3(0, 1, 0)
+                dst = Vec3(0, 9, 3)
+                for pos, name in ((src, "source"), (dst, "destination")):
+                    top.set_block(pos.down(), Block.glass())
+                    top.set_block(pos, Block.repeater(Direction.SOUTH), net=name)
+                nets = [MacroNet(
+                    "clk", MacroPin(src, Direction.SOUTH, "source"),
+                    [MacroPin(dst, Direction.SOUTH, "destination")], allow_torch_vias=False,
+                )]
+                if backend == "python":
+                    with patch("rsceda.eda.router.pathfinder.load_native_router", return_value=None):
+                        res = route_macros_3d(top, nets)
+                else:
+                    res = route_macros_3d(top, nets)
+                self.assertTrue(res.success, res)
+                world = top.to_world(validate=True, verify_crosstalk=True)
+                self.assertFalse(any(block.kind is BlockType.TORCH for _, block in world.iter_blocks()))
+
     def test_measure_occupancy_and_place_face_abutted(self) -> None:
         a = _build_dummy_bus_module("blk_a", [0, 2, 4, 6])
         rep = measure_occupancy(a)

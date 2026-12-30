@@ -171,6 +171,7 @@ def route_3d_pathfinder(
     )
     idx.pin_throats = pin_throats
     idx.reserved_air = reserved_air
+    idx.no_torch_vias = {spec.name for spec in net_specs if not spec.allow_torch_vias}
     # Keep congestion history costly while the previous routes are ripped up.
     idx.use_history_cost = repair_congestion
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from rsceda.hdl.module import PlacedInstance
+from rsceda.hdl.module import Module, PlacedInstance
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,28 @@ class Cpu8LayoutInfo:
     alu_inst: PlacedInstance
     ram_inst: PlacedInstance
     out_inst: PlacedInstance
+    instruction_inst: PlacedInstance
+    writeback_inst: PlacedInstance
+    increment_inst: PlacedInstance
+
+
+@dataclass(frozen=True)
+class Cpu8Parts:
+    """Reusable circuit modules for each placement attempt."""
+
+    rom: Module
+    ram: Module
+    rf: Module
+    control_rom: Module
+    write_control: Module
+    branch_control: Module
+    alu: Module
+    adder: Module
+    mux3: Module
+    mux4: Module
+    register: Module
+    instruction_latch: Module
+    writeback_latch: Module
 
 
 __all__ = ["Cpu8LayoutInfo"]

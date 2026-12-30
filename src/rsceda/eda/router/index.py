@@ -7,6 +7,7 @@ import array
 from rsceda.eda.native import (
     BT_DUST,
     BT_GLASS,
+    BT_TORCH,
     RC_DUST,
     RC_NO_SOLID_CUT,
     RC_OCC,
@@ -58,6 +59,7 @@ class VoxelIndex:
         self.feedback_penalty: dict[tuple[Vec3, str], float] = {}
         self.pin_throats: dict[Vec3, str] = {}
         self.reserved_air: set[Vec3] = set()
+        self.no_torch_vias: set[str] = set()
         self._fixed_cache: dict[tuple[Vec3, Block, str], bool] = {}
 
         self.N = width * height * depth
@@ -125,8 +127,10 @@ class VoxelIndex:
         for p, fn in self.fixed_nets.items():
             fnet_positions.setdefault(fn, []).append(p)
 
+        torch_mask = bytes(value & ~(1 << BT_TORCH) for value in range(256))
+        torch_free_mask = base_mask.translate(torch_mask) if self.no_torch_vias else base_mask
         for spec in net_specs:
-            net_mask = array.array("B", base_mask)
+            net_mask = array.array("B", base_mask if spec.allow_torch_vias else torch_free_mask)
             local_dirty: set[Vec3] = set()
             seed_pts: list[Vec3] = [spec.driver.access_pos, spec.driver.pin_pos]
             for fn in sorted(self.net_allowed_driver_nets.get(spec.name, ())):

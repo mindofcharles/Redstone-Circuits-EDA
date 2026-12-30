@@ -11,6 +11,7 @@ from circuits.lib.arithmetic import (
     build_dense_adder,
     build_dense_alu,
     build_dense_alu_core,
+    build_dense_incrementer,
 )
 from circuits.lib.mux import build_dense_mux
 from circuits.lib.memory import (
@@ -103,6 +104,29 @@ class TestDenseMemoryTrio(unittest.TestCase):
             self.assertEqual(tb.read("rdata1"), exp[r1])
             self.assertEqual(tb.read("rdata2"), exp[r2])
 
+    def test_dense_register_file_32x32_read_ports_are_independent(self) -> None:
+        regfile = build_dense_binary_regfile(32, 32, zero_reg=True)
+        tb = CircuitHarness.for_module(regfile, validate=True, verify_crosstalk=True)
+        try:
+            words = [(0xA5A5A5A5 ^ (i * 0x9E3779B1)) & 0xFFFFFFFF for i in range(32)]
+            tb.write("we", 1)
+            for index, value in enumerate(words):
+                tb.write("waddr", index)
+                tb.write("wdata", value)
+                _clock_pulse(tb)
+            tb.write("we", 0)
+            words[0] = 0
+            tb.verify_vectors(
+                (
+                    ({"raddr1": a, "raddr2": b}, {"rdata1": words[a], "rdata2": words[b]})
+                    for a in range(32)
+                    for b in range(32)
+                ),
+                max_gt=1_000,
+            )
+        finally:
+            tb.sim.close()
+
     def test_dense_binary_rom_single_and_multi_bank(self) -> None:
         rng = random.Random(101)
         for nw, banks in ((16, 1), (32, 2), (64, 4)):
@@ -173,6 +197,18 @@ class TestDenseDatapathBuildingBlocks(unittest.TestCase):
                 inp["sel"] = s
                 vecs.append((inp, {"y": vals[2] if (n == 3 and s == 3) else vals[s]}))
             tb.verify_vectors(vecs, max_gt=250)
+
+    def test_dense_incrementer_all_eight_bit_values(self) -> None:
+        mod = build_dense_incrementer(8)
+        self.assertLess(measure_occupancy(mod).volume, 1_000)
+        tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+        try:
+            tb.verify_vectors(
+                [({"a": value}, {"sum": (value + 1) & 0xFF}) for value in range(256)],
+                max_gt=150,
+            )
+        finally:
+            tb.sim.close()
 
     def test_dense_adder_alu_core_and_full_10op_alu8(self) -> None:
         add = build_dense_adder(8)

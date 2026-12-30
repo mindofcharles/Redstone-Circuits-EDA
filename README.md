@@ -6,7 +6,7 @@ Circuits are defined on an integer three-dimensional voxel grid so block placeme
 
 The codebase has no third-party Python dependencies and compiles optional C17 shared libraries into `build/native/` on demand.
 
-**Many thanks to Gemini for its help!**
+**Many thanks to Gemini and GPT for its help!**
 
 > [!NOTE]
 > `rsceda` is under active development; internal module paths, layout parameters, and command-line flags may change between revisions.

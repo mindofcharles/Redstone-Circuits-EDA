@@ -56,8 +56,11 @@ def _place_mux_refresh_slice(
             m.set_block((xi, y_ref + 1, 4), Block.dust(), net=rnet)
 
 
-def build_dense_mux(num_inputs: int, width: int) -> Module:
+def build_dense_mux(num_inputs: int, width: int, *, input_order: tuple[int, ...] | None = None) -> Module:
     """Build an ultra-dense 3D vertical-stack ``num_inputs``:1 multiplexer of ``width`` bits.
+
+    ``input_order`` optionally lists the logical input indices from bottom to top.
+    The select encoding and bus names still follow the logical indices.
 
     Ports:
     - ``sel`` (``ceil(log2(num_inputs))``-bit INPUT, ``signal_dir=SOUTH``); for 2:1, exposed
@@ -70,6 +73,9 @@ def build_dense_mux(num_inputs: int, width: int) -> Module:
         raise ValueError("num_inputs must be >= 2")
     if width < 1:
         raise ValueError("width must be >= 1")
+    order = tuple(range(num_inputs)) if input_order is None else input_order
+    if sorted(order) != list(range(num_inputs)):
+        raise ValueError("input_order must be a permutation of the input indices")
 
     sel_bits = (num_inputs - 1).bit_length()
     sel_pitch = 2 if sel_bits >= 2 else 1
@@ -101,13 +107,13 @@ def build_dense_mux(num_inputs: int, width: int) -> Module:
         sel_positions.append(Vec3(xk, 1, -1))
 
     # 2. Stack input slices vertically at y_pitch = 2 starting at y = 3
-    input_positions: list[list[Vec3]] = []
+    input_positions: list[list[Vec3]] = [[] for _ in order]
     y_cur = 3
     y_top_word = 3
     words_since_ref = 0
     ref_limit = 7
 
-    for w in range(num_inputs):
+    for row, w in enumerate(order):
         if words_since_ref == ref_limit:
             _place_mux_refresh_slice(
                 m,
@@ -124,7 +130,7 @@ def build_dense_mux(num_inputs: int, width: int) -> Module:
 
         y_w = y_cur
         pol = ((y_w - 1) // 2) % 2
-        is_top = w == num_inputs - 1
+        is_top = row == num_inputs - 1
         sel_net = f"nsel_{w}"
         rd_net = f"nrd_{w}"
         m.allow_net_coupling(sel_net, rd_net)
@@ -215,7 +221,7 @@ def build_dense_mux(num_inputs: int, width: int) -> Module:
 
                 w_in_pos.append(Vec3(xb, y_w, 1))
 
-        input_positions.append(w_in_pos)
+        input_positions[w] = w_in_pos
         y_top_word = y_w
         y_cur += 2
         words_since_ref += 1

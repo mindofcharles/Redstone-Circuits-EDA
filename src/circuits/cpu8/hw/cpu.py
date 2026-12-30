@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from circuits.cpu8.hw.context import Cpu8LayoutInfo
+from circuits.cpu8.hw.context import Cpu8LayoutInfo, Cpu8Parts
 from circuits.cpu8.hw.control import (
     CTRL_ROM_WORDS,
     _B_ALUB_SEL0,
@@ -27,67 +27,23 @@ from circuits.cpu8.hw.control import (
     _CTRL_ROM_WIDTH,
     _build_ctrl_gate_macros,
 )
+from circuits.cpu8.hw.placement import add_terminal_repeater, place_normalized, place_stacked_above
+from circuits.cpu8.hw.writeback import build_latched_writeback_mux, place_ram_writeback, tap_instruction_lock
+from circuits.lib.arithmetic.dense_incrementer import build_dense_incrementer
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
+from circuits.lib.mux.dense_mux import build_dense_mux
 from circuits.lib.tech import DEFAULT_TECH, CircuitTech
 from rsceda.eda.config import MacroFlowConfig
 from rsceda.eda.macro_flow import run_macro_flow
 from rsceda.eda.macro_router import MacroNet, MacroPin
+from rsceda.hdl.crosstalk import CrosstalkError
 from rsceda.hdl.keepout import io_keepout
-from rsceda.hdl.module import CollisionError, Module, PlacedInstance, PortDirection
+from rsceda.hdl.module import CollisionError, Module, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
 
 
-def _place_norm(
-    parent: Module,
-    sub: Module,
-    lo_target: tuple[int, int, int],
-    name: str,
-    *,
-    rot_cw: int = 0,
-    mirror_z: bool = False,
-) -> PlacedInstance:
-    probe = Module("_p")
-    probe.place(sub, at=(0, 0, 0), rot_cw=rot_cw, mirror_z=mirror_z, name="p")
-    b = probe.bounds()
-    assert b is not None
-    lo, _ = b
-    return parent.place(
-        sub,
-        at=(lo_target[0] - lo.x, lo_target[1] - lo.y, lo_target[2] - lo.z),
-        rot_cw=rot_cw,
-        mirror_z=mirror_z,
-        name=name,
-    )
-
-
-def _add_ext_repeater(
-    m: Module,
-    pos: Vec3,
-    direction: Direction,
-    net: str,
-) -> MacroPin:
-    m.set_block(pos.down(), Block.solid() if pos.y <= 0 else Block.glass(), allow_shared_solid=True)
-    m.set_block(pos, Block.repeater(direction, delay=1), net=net)
-    return MacroPin(pos=pos, signal_dir=direction, cell_net=net, is_primary_io=False)
-
-
-def _place_stacked_above(
-    parent: Module,
-    sub: Module,
-    x_target: int,
-    base_hi_y: int,
-    z_target: int,
-    name: str,
-    *,
-    min_gap: int = 0,
-) -> PlacedInstance:
-    """Place ``sub`` above ``base_hi_y``; interlock at ``base_hi_y`` when ``min_gap == 0``."""
-    if min_gap > 0:
-        return _place_norm(parent, sub, (x_target, base_hi_y + min_gap, z_target), name)
-    try:
-        return _place_norm(parent, sub, (x_target, base_hi_y, z_target), name)
-    except CollisionError:
-        return _place_norm(parent, sub, (x_target, base_hi_y + 1, z_target), name)
+class _LayoutRoutingError(RuntimeError):
+    """A candidate physical layout did not fit or route."""
 
 
 def build_cpu8(
@@ -104,7 +60,7 @@ def build_cpu8(
     Parameters
     ----------
     density:
-        ``"dense"`` (default, ~31% occupancy) packs subsystems tightly; ``"spacious"``
+        ``"dense"`` (default) packs subsystems tightly; ``"spacious"``
         widens inter-module aisles and routing margins for visual inspection in Minecraft.
     tech:
         Optional ``CircuitTech`` factory (defaults to ``DenseTech()``) allowing single-part
@@ -134,12 +90,51 @@ def build_cpu8(
         raise ValueError("RedCore-8 supports at most 256 instructions")
 
     padded_prog = [w & 0xFFFF for w in program] + [0] * (eff_rom_words - len(program))
+    active_tech = DEFAULT_TECH if tech is None else tech
+    we_unit, br_unit = _build_ctrl_gate_macros()
+    parts = Cpu8Parts(
+        rom=active_tech.rom(padded_prog, 16),
+        ram=active_tech.ram(ram_words, 8),
+        rf=active_tech.regfile(8, 8, zero_reg=True),
+        control_rom=build_dense_binary_rom(CTRL_ROM_WORDS, _CTRL_ROM_WIDTH),
+        write_control=we_unit,
+        branch_control=br_unit,
+        alu=active_tech.alu(8),
+        adder=active_tech.adder(8),
+        mux3=active_tech.mux(3, 8),
+        mux4=active_tech.mux(4, 8),
+        register=active_tech.register(8, has_reset=True),
+        instruction_latch=active_tech.latch(16),
+        writeback_latch=active_tech.latch(8),
+    )
+    if density == "dense" and eff_rom_words == ram_words == 16 and active_tech == DEFAULT_TECH:
+        try:
+            # Raise the RAM input row so the output latch can sit lower.
+            wb_mux = build_dense_mux(4, 8, input_order=(0, 2, 1, 3))
+            latched_wb = build_latched_writeback_mux(wb_mux)
+            if latched_wb is not None:
+                return _assemble_cpu8(parts, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb)
+        except (CollisionError, CrosstalkError, _LayoutRoutingError):
+            # Other macro geometries or a restricted flow can require the open floorplan.
+            pass
+    return _assemble_cpu8(parts, eff_rom_words, ram_words, density, flow)
+
+
+def _assemble_cpu8(
+    parts: Cpu8Parts,
+    eff_rom_words: int,
+    ram_words: int,
+    density: str,
+    flow: MacroFlowConfig | None,
+    *,
+    latched_wb: Module | None = None,
+) -> tuple[Module, Cpu8LayoutInfo]:
     rom_ab = eff_rom_words.bit_length() - 1
     ram_ab = ram_words.bit_length() - 1
 
     is_spacious = density == "spacious"
     slab_gap = 6 if is_spacious else 3
-    side_gap = 5 if is_spacious else 3
+    side_gap = 5 if is_spacious else (3 if latched_wb is None else 2)
     reg_gap = 6 if is_spacious else 4
     vert_gap = 5 if is_spacious else 4
     latch_v_gap = 6 if is_spacious else 5
@@ -148,43 +143,34 @@ def build_cpu8(
 
     m = Module(f"redcore8_{density}_rom{eff_rom_words}_ram{ram_words}")
 
-    # 1. Construct vertical-stack binary and synthesized control submodules
-    active_tech = DEFAULT_TECH if tech is None else tech
-    rom_unit = active_tech.rom(padded_prog, 16)
-    ram_unit = active_tech.ram(ram_words, 8)
-    rf_unit = active_tech.regfile(8, 8, zero_reg=True)
-    ctrl_rom_unit = build_dense_binary_rom(CTRL_ROM_WORDS, _CTRL_ROM_WIDTH)
-    we_unit, br_unit = _build_ctrl_gate_macros()
-    alu_unit = active_tech.alu(8)
-    add_unit = active_tech.adder(8)
-    mux3_unit = active_tech.mux(3, 8)
-    mux4_unit = active_tech.mux(4, 8)
-    reg_unit = active_tech.register(8, has_reset=True)
-    ir_unit = active_tech.latch(16)
-    wd_unit = active_tech.latch(8)
-
-    # 2. Place subsystems dynamically from placed bounds with density-scaled corridors
-    ctrl_inst = _place_norm(m, ctrl_rom_unit, (0, 0, 0), "ctrl_rom")
+    # Place subsystems dynamically from placed bounds with density-scaled corridors.
+    ctrl_inst = place_normalized(m, parts.control_rom, (0, 0, 0), "ctrl_rom")
     _, ctrl_hi = ctrl_inst.bounds()
     z_rom = ctrl_hi.z + slab_gap
-    rom_inst = _place_norm(m, rom_unit, (0, 0, z_rom), "rom")
+    rom_inst = place_normalized(m, parts.rom, (0, 0, z_rom), "rom")
     rom_lo, rom_hi = rom_inst.bounds()
     latch_x = rom_hi.x + side_gap
-    ir_inst = _place_norm(m, ir_unit, (latch_x, 2, rom_lo.z + 1), "ir_latch")
+    ir_inst = place_normalized(m, parts.instruction_latch, (latch_x, 2, rom_lo.z + 1), "ir_latch")
     _, ir_hi = ir_inst.bounds()
-    wd_inst = _place_norm(m, wd_unit, (latch_x, ir_hi.y + latch_v_gap, rom_lo.z + 1), "rf_wd_latch")
+    if latched_wb is None:
+        wd_inst = place_normalized(
+            m, parts.writeback_latch, (latch_x, ir_hi.y + latch_v_gap, rom_lo.z + 1), "rf_wd_latch"
+        )
 
     # Short ROMs (<= 8 words) exit data at y <= 22, directly facing out_reg (y = 14..23);
     # add 2 blocks of Z clearance so rom_data pins never collide with out_reg's north inputs.
     z_s2 = rom_hi.z + slab_gap + (2 if (not is_spacious and rom_hi.y <= 24) else 0)
-    ram_inst = _place_norm(m, ram_unit, (0, 0, z_s2), "ram")
+    ram_inst = place_normalized(m, parts.ram, (0, 0, z_s2), "ram")
     _, ram_hi = ram_inst.bounds()
+    ram_is_wide = (ram_hi.z - z_s2 + 1) > 10
+    if latched_wb is not None and ram_is_wide:
+        raise _LayoutRoutingError("The straight writeback seam requires a single RAM blade")
     reg_x = ram_hi.x + reg_gap
-    pc_inst = _place_norm(m, reg_unit, (reg_x, 1, z_s2), "pc")
+    pc_inst = place_normalized(m, parts.register, (reg_x, 1, z_s2), "pc")
     _, pc_hi = pc_inst.bounds()
-    out_inst = _place_norm(m, reg_unit, (reg_x, pc_hi.y + vert_gap, z_s2), "out_reg")
+    out_inst = place_normalized(m, parts.register, (reg_x, pc_hi.y + vert_gap, z_s2), "out_reg")
     _, out_hi = out_inst.bounds()
-    we_inst = _place_norm(m, we_unit, (reg_x + 1, out_hi.y + vert_gap, z_s2), "ctrl_we")
+    we_inst = place_normalized(m, parts.write_control, (reg_x + 1, out_hi.y + vert_gap, z_s2), "ctrl_we")
     _, we_hi = we_inst.bounds()
 
     rom_is_banked = (rom_hi.z - rom_lo.z + 1) > 10
@@ -193,60 +179,69 @@ def build_cpu8(
         max(ram_hi.z + slab_gap, pc_hi.z + (slab_gap if is_spacious else 1), out_hi.z + 1, we_hi.z + 1)
         + address_clearance
     )
-    rf_inst = _place_norm(m, rf_unit, (0, 0, z_s3), "rf")
+    rf_inst = place_normalized(m, parts.rf, (0, 0, z_s3), "rf")
     _, rf_hi = rf_inst.bounds()
     y_mux_bot = rf_hi.y + mux_v_gap
-    wb_inst = _place_norm(m, mux4_unit, (0, y_mux_bot, z_s3), "wb_mux4")
-    _, wb_hi = wb_inst.bounds()
-    npc_inst = _place_norm(m, mux4_unit, (0, y_mux_bot, wb_hi.z + mux_z_gap), "npc_mux4")
-    _, npc_hi = npc_inst.bounds()
-    alub_inst = _place_stacked_above(
-        m,
-        mux3_unit,
-        0,
-        wb_hi.y,
-        z_s3,
-        "alub_mux3",
-        min_gap=3 if is_spacious else 0,
-    )
+    mux_bounds = parts.mux4.bounds()
+    assert mux_bounds is not None
+    mux_lo, mux_hi = mux_bounds
+    lower_mux_top = y_mux_bot + mux_hi.y - mux_lo.y
+    lower_mux_south = z_s3 + mux_hi.z - mux_lo.z
+    if latched_wb is None:
+        wb_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, z_s3), "wb_mux4")
+    else:
+        wb_inst = place_ram_writeback(m, ram_inst, latched_wb, gap=4)
+        if wb_inst is None:
+            raise _LayoutRoutingError("RAM and writeback mux pin rows do not match")
+        wd_inst = wb_inst
 
-    pc1_inst = _place_norm(
+    npc_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, lower_mux_south + mux_z_gap), "npc_mux4")
+    _, npc_hi = npc_inst.bounds()
+    if latched_wb is None:
+        alub_inst = place_stacked_above(
+            m, parts.mux3, 0, lower_mux_top, z_s3, "alub_mux3", min_gap=3 if is_spacious else 0
+        )
+    else:
+        alub_inst = place_normalized(m, parts.mux3, (0, rf_hi.y + 1, z_s3), "alub_mux3")
+
+    pc1_inst = place_normalized(
         m,
-        add_unit,
+        parts.adder if latched_wb is None else build_dense_incrementer(8),
         (rf_hi.x + (4 if is_spacious else 2), 1, z_s3 + 5),
         "pc1_add",
         rot_cw=3,
         mirror_z=True,
     )
     _, pc1_hi = pc1_inst.bounds()
-    br_y = max(pc1_hi.y + (3 if is_spacious else 2), wb_hi.y - 1)
-    br_inst = _place_norm(
+    br_y = max(pc1_hi.y + (3 if is_spacious else 2), lower_mux_top - 1)
+    br_inst = place_normalized(
         m,
-        br_unit,
-        (rf_hi.x + (3 if is_spacious else 1), br_y, wb_hi.z + (3 if is_spacious else 2)),
+        parts.branch_control,
+        (rf_hi.x + (3 if is_spacious else 1), br_y, lower_mux_south + (3 if is_spacious else 2)),
         "ctrl_br",
     )
     _, br_hi = br_inst.bounds()
-    alu_bounds = alu_unit.bounds()
+    alu_bounds = parts.alu.bounds()
     assert alu_bounds is not None
     alu_lo, alu_hi = alu_bounds
     alu_width = alu_hi.x - alu_lo.x + 1
     branch_x = max(pc1_hi.x + (2 if is_spacious else 1), alu_width + (3 if is_spacious else 2))
     z_pcbr = max(pc1_hi.z + (1 if is_spacious else -1), npc_hi.z + (5 if is_spacious else 4))
-    pcbr_inst = _place_norm(m, add_unit, (branch_x, 1, z_pcbr), "pcbr_add", rot_cw=1)
-    pc1_cin = pc1_inst.port("cin")
-    m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
-    m.allow_net_coupling("pc1_one", m._nets[pc1_cin.pos])
-
+    pcbr_inst = place_normalized(m, parts.adder, (branch_x, 1, z_pcbr), "pcbr_add", rot_cw=1)
+    if latched_wb is None:
+        pc1_cin = MacroPin.from_port(pc1_inst, "cin", m)
+        m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
+        if pc1_cin.cell_net is not None:
+            m.allow_net_coupling("pc1_one", pc1_cin.cell_net)
     z_s4 = max(rf_hi.z + slab_gap, npc_hi.z + slab_gap, br_hi.z + (slab_gap if is_spacious else 2))
-    alu_inst = _place_norm(m, alu_unit, (0, 0, z_s4), "alu")
+    alu_inst = place_normalized(m, parts.alu, (0, 0, z_s4), "alu")
 
     cur_bounds = m.bounds()
     assert cur_bounds is not None
     _, cur_hi = cur_bounds
-    panel_x = cur_hi.x
-    clk_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, rom_lo.z + 1), Direction.WEST, "bp_clk")
-    rst_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, z_s2 + 1), Direction.WEST, "bp_rst")
+    panel_x = pc_hi.x if latched_wb is not None else cur_hi.x
+    clk_ext = add_terminal_repeater(m, Vec3(panel_x + 1, 0, rom_lo.z + 1), Direction.WEST, "bp_clk")
+    rst_ext = add_terminal_repeater(m, Vec3(panel_x + 1, 0, z_s2 + 1), Direction.WEST, "bp_rst")
 
     pc_q: list[MacroPin] = []
     pc_out_pins: list[MacroPin] = []
@@ -256,21 +251,30 @@ def build_cpu8(
         m.set_block(junction, Block.solid(), net=tap_net)
         if q.cell_net:
             m.allow_net_coupling(q.cell_net, tap_net)
-        data = _add_ext_repeater(m, junction.offset(Direction.EAST), Direction.EAST, f"pc_data_{i}")
+        data = add_terminal_repeater(m, junction.offset(Direction.EAST), Direction.EAST, f"pc_data_{i}")
         m.allow_net_coupling(tap_net, f"pc_data_{i}")
         pc_q.append(data)
         pc_out_pins.append(MacroPin(junction, Direction.SOUTH, tap_net))
     io_out_pins = MacroPin.from_bus(out_inst, "q", m)
     halted_y = max(ram_hi.y + 1, we_hi.y + 4)
-    halted_ext = _add_ext_repeater(m, Vec3(panel_x, halted_y, rom_hi.z + 1), Direction.SOUTH, "ext_halted")
+    halted_ext = add_terminal_repeater(m, Vec3(panel_x, halted_y, rom_hi.z + 1), Direction.SOUTH, "ext_halted")
 
-    # Lock instruction and writeback latches before the delayed storage clock arrives.
-    commit_z = z_s2 + 4
-    for z in range(commit_z, commit_z + 4):
-        m.set_block((panel_x, -1, z), Block.solid())
-        m.set_block((panel_x, 0, z), Block.repeater(Direction.SOUTH, delay=4), net="commit_clk")
-    commit_in = MacroPin(Vec3(panel_x, 0, commit_z), Direction.SOUTH, "commit_clk")
-    commit_out = MacroPin(Vec3(panel_x, 0, commit_z + 3), Direction.SOUTH, "commit_clk")
+    clock_sinks = [MacroPin.from_port(ir_inst, "lock", m)]
+    writeback_lock = MacroPin.from_port(wd_inst, "lock", m)
+    phase_nets: list[MacroNet] = []
+    if latched_wb is None:
+        commit_z = z_s2 + 4
+        for z in range(commit_z, commit_z + 4):
+            m.set_block((panel_x, -1, z), Block.solid())
+            m.set_block((panel_x, 0, z), Block.repeater(Direction.SOUTH, delay=4), net="commit_clk")
+        clock_sinks.extend((writeback_lock, MacroPin(Vec3(panel_x, 0, commit_z), Direction.SOUTH, "commit_clk")))
+        commit_out = MacroPin(Vec3(panel_x, 0, commit_z + 3), Direction.SOUTH, "commit_clk")
+    else:
+        instruction_ready = tap_instruction_lock(m, ir_inst)
+        if instruction_ready is None:
+            raise _LayoutRoutingError("The instruction latch does not expose its lock spine")
+        phase_nets.append(MacroNet("writeback_lock", instruction_ready, [writeback_lock], allow_torch_vias=False))
+        commit_out = MacroPin.from_port(wb_inst, "commit", m)
 
     # 3. Complete inter-macro logical netlist
     pc_d = MacroPin.from_bus(pc_inst, "d", m)
@@ -279,8 +283,8 @@ def build_cpu8(
     rom_data = MacroPin.from_bus(rom_inst, "data", m)
     ir_d = MacroPin.from_bus(ir_inst, "d", m)
     ir_q = MacroPin.from_bus(ir_inst, "q", m)
-    wd_d = MacroPin.from_bus(wd_inst, "d", m)
-    wd_q = MacroPin.from_bus(wd_inst, "q", m)
+    wd_d = MacroPin.from_bus(wd_inst, "d", m) if latched_wb is None else []
+    wd_q = MacroPin.from_bus(wd_inst, "q", m) if latched_wb is None else []
     rf_r1 = MacroPin.from_bus(rf_inst, "raddr1", m)
     rf_r2 = MacroPin.from_bus(rf_inst, "raddr2", m)
     rf_wa = MacroPin.from_bus(rf_inst, "waddr", m)
@@ -321,15 +325,8 @@ def build_cpu8(
     ctrl_fn = MacroPin.from_bus(we_inst, "func", m)
 
     nets: list[MacroNet] = [
-        MacroNet(
-            "clk",
-            clk_ext,
-            [
-                MacroPin.from_port(ir_inst, "lock", m),
-                MacroPin.from_port(wd_inst, "lock", m),
-                commit_in,
-            ],
-        ),
+        MacroNet("clk", clk_ext, clock_sinks, allow_torch_vias=latched_wb is None),
+        *phase_nets,
         MacroNet(
             "commit_clk",
             commit_out,
@@ -339,6 +336,7 @@ def build_cpu8(
                 MacroPin.from_port(rf_inst, "clk", m),
                 MacroPin.from_port(ram_inst, "clk", m),
             ],
+            allow_torch_vias=latched_wb is None,
         ),
         MacroNet(
             "rst",
@@ -392,12 +390,16 @@ def build_cpu8(
         if i == 0:
             res_sinks.append(MacroPin.from_port(br_inst, "ar0", m))
         nets.append(MacroNet(f"alu_{i}", alu_res[i], res_sinks))
-        nets.append(MacroNet(f"ram_{i}", ram_rd[i], [wb_b[i]]))
+        if latched_wb is None:
+            nets.append(MacroNet(f"ram_{i}", ram_rd[i], [wb_b[i]]))
         nets.append(MacroNet(f"pc1_{i}", pc1_s[i], [npc_a[i], wb_d[i]]))
         nets.append(MacroNet(f"pcbr_{i}", pcbr_s[i], [npc_b[i]]))
         nets.append(MacroNet(f"npc_{i}", npc_y[i], [pc_d[i]]))
-        nets.append(MacroNet(f"wb_{i}", wb_y[i], [wd_d[i]]))
-        nets.append(MacroNet(f"rfwd_{i}", wd_q[i], [rf_wd[i]]))
+        if latched_wb is None:
+            nets.append(MacroNet(f"wb_{i}", wb_y[i], [wd_d[i]]))
+            nets.append(MacroNet(f"rfwd_{i}", wd_q[i], [rf_wd[i]]))
+        else:
+            nets.append(MacroNet(f"wb_{i}", wb_y[i], [rf_wd[i]]))
 
     nets.extend(
         [
@@ -438,10 +440,15 @@ def build_cpu8(
             for pin in (*pc_out_pins, *io_out_pins, halted_ext)
         ],
     )
+    if latched_wb is not None:
+        m.to_world(validate=True, verify_crosstalk=True)
 
-    ram_is_wide = (ram_hi.z - z_s2 + 1) > 10
     if flow is not None:
         flow_cfg = flow
+    elif latched_wb is not None:
+        flow_cfg = MacroFlowConfig.fast(
+            margin_schedule=((1, 0, 0, 1), (2, 1, 1, 2)), max_iters=64, max_expansions=160_000
+        )
     elif is_spacious:
         flow_cfg = MacroFlowConfig.dense(
             margin_schedule=((3, 2, 3, 2), (4, 3, 4, 2)),
@@ -461,7 +468,7 @@ def build_cpu8(
 
     flow_res = run_macro_flow(m, nets, config=flow_cfg, keepout=reserved)
     if not flow_res.success:
-        raise RuntimeError(f"build_cpu8 3D macro routing failed: {flow_res}")
+        raise _LayoutRoutingError(f"build_cpu8 3D macro routing failed: {flow_res}")
     m = flow_res.module
 
     m.add_port("clk", clk_ext.pos, PortDirection.INPUT, signal_dir=clk_ext.signal_dir)
@@ -484,6 +491,9 @@ def build_cpu8(
         alu_inst=alu_inst,
         ram_inst=ram_inst,
         out_inst=out_inst,
+        instruction_inst=ir_inst,
+        writeback_inst=wb_inst,
+        increment_inst=pc1_inst,
     )
     return m, info
 

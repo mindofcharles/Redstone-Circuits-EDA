@@ -28,6 +28,8 @@ def compute_fixed_conflict(
         return True
 
     kind = blk.kind
+    if kind is BlockType.TORCH and net_name in idx.no_torch_vias:
+        return True
     x, y, z = pos.x, pos.y, pos.z
     below = Vec3(x, y - 1, z)
     above = Vec3(x, y + 1, z)

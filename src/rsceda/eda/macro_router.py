@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 from rsceda.eda.glass_opt import optimize_glass_supports
@@ -88,21 +88,25 @@ class MacroPin:
 
 @dataclass(frozen=True)
 class MacroNet:
-    """Single-driver, multi-sink logical net connecting placed 3D macros."""
+    """Single-driver macro net with optional torch-free routing for clock edges."""
 
     name: str
     driver: MacroPin
     sinks: tuple[MacroPin, ...]
+    allow_torch_vias: bool
 
     def __init__(
         self,
         name: str,
         driver: MacroPin,
         sinks: Sequence[MacroPin],
+        *,
+        allow_torch_vias: bool = True,
     ) -> None:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "driver", driver)
         object.__setattr__(self, "sinks", tuple(sinks))
+        object.__setattr__(self, "allow_torch_vias", allow_torch_vias)
 
 
 @dataclass(frozen=True)
@@ -262,7 +266,7 @@ def route_macros_3d(
             iso_sinks.get((sk.pos, sk.signal_dir), sk)
             for sk in net.sinks
         ]
-        eff_nets.append(MacroNet(net.name, net.driver, new_sinks))
+        eff_nets.append(replace(net, sinks=tuple(new_sinks)))
 
     # Automatically stagger pitch-1 parallel horizontal sink clusters (e.g., dense_binary_ram /
     # dense_binary_rom / dense_binary_regfile x_pitch=1 address pins) by extending odd-parity
@@ -325,11 +329,7 @@ def route_macros_3d(
 
     if stagger_map:
         eff_nets = [
-            MacroNet(
-                net.name,
-                net.driver,
-                [stagger_map.get((sk.pos, sk.signal_dir), sk) for sk in net.sinks],
-            )
+            replace(net, sinks=tuple(stagger_map.get((sk.pos, sk.signal_dir), sk) for sk in net.sinks))
             for net in eff_nets
         ]
 
@@ -384,7 +384,7 @@ def route_macros_3d(
             _build_sink_terminal(sk, shift, fixed_blocks, fixed_nets)
             for sk in net.sinks
         ]
-        specs.append(RouteNetSpec(name=net.name, driver=drv, sinks=sinks))
+        specs.append(RouteNetSpec(name=net.name, driver=drv, sinks=sinks, allow_torch_vias=net.allow_torch_vias))
 
     shifted_reserved = (
         {p.add(shift) for p in extra_reserved_air}

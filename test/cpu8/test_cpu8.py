@@ -15,8 +15,11 @@ from circuits.cpu8 import (
     decode_inst,
     disassemble,
 )
+from circuits.cpu8.hw.writeback import build_latched_writeback_mux
+from circuits.lib.mux import build_dense_mux
 from rsceda.hdl.abutment import measure_occupancy
 from rsceda.hdl.harness import CircuitHarness
+from rsceda.sim.types import Direction
 
 
 def _expected_control(op_int: int, func: int, zero: int, res0: int, rst: int) -> dict[str, int]:
@@ -174,6 +177,39 @@ class TestCpu8ControlUnit(unittest.TestCase):
         tb.verify_vectors(vectors, max_gt=500)
 
 
+class TestWritebackMux(unittest.TestCase):
+    def test_reordered_mux_holds_each_output_while_its_inputs_change(self) -> None:
+        mux = build_dense_mux(4, 8, input_order=(0, 2, 1, 3))
+        self.assertGreater(mux.buses["b"].bit(0).y, mux.buses["c"].bit(0).y)
+        latched = build_latched_writeback_mux(mux)
+        assert latched is not None
+        tb = CircuitHarness.for_module(latched, validate=True, verify_crosstalk=True)
+        try:
+            tb.verify_vectors(
+                [
+                    ({"lock": 0, "sel": 0, "a": 0x81, "b": 0x2A, "c": 0xA5, "d": 0x7E}, {"y": 0x81}),
+                    ({"sel": 1}, {"y": 0x2A}),
+                    ({"lock": 1}, {"y": 0x2A}),
+                    ({"sel": 2, "b": 0xD5}, {"y": 0x2A}),
+                    ({"lock": 0}, {"y": 0xA5}),
+                    ({"sel": 3}, {"y": 0x7E}),
+                    ({"lock": 1}, {"y": 0x7E}),
+                    ({"sel": 0, "a": 0xFF, "d": 0x00}, {"y": 0x7E}),
+                    ({"lock": 0}, {"y": 0xFF}),
+                ],
+                max_gt=150,
+            )
+            tb.write("lock", 1)
+            for _ in range(150):
+                tb.step_gt(1)
+                if tb.read("commit"):
+                    break
+            self.assertEqual(tb.read("commit"), 1)
+            self.assertTrue(all(tb.sim.get_repeater_locked(p) for p in tb.buses["y"].positions))
+        finally:
+            tb.sim.close()
+
+
 class TestRedCore8Hardware(unittest.TestCase):
     def test_alu_branches_r0_immutability_reset_and_crosstalk(self) -> None:
         """Full 3D CPU crosstalk check + ALU ops, signed/unsigned branches, R0=0, and reset."""
@@ -234,7 +270,7 @@ class TestRedCore8Hardware(unittest.TestCase):
     def test_fibonacci_sequence_on_3d_redstone_cpu(self) -> None:
         """Execute a real Fibonacci loop and verify all 12 outputs cycle-by-cycle."""
         src = """
-            LDI R1, 1       ; a = 1
+            LDI R1, 0       ; a = 0
             LDI R2, 1       ; b = 1
             LDI R3, 12      ; emit 12 Fibonacci numbers
         loop:
@@ -246,19 +282,36 @@ class TestRedCore8Hardware(unittest.TestCase):
             BNE R3, R0, loop
             HALT
         """
-        runner = Cpu8Runner(src, ram_words=16, verify_crosstalk=False)
+        runner = Cpu8Runner(src, ram_words=16)
         occ = measure_occupancy(runner.module)
-        self.assertGreaterEqual(
-            occ.occupancy,
-            0.30,
-            f"Expected >= 30% occupancy for dense RedCore-8, got {occ.occupancy:.2%}",
-        )
+        self.assertLessEqual(occ.volume, 177_284)
+        self.assertLess(occ.block_count, 54_404)
+        self.assertEqual(runner.layout.increment_inst.module_name, "dense_incrementer_8")
+        writeback = runner.layout.writeback_inst
+        for source, sink in zip(runner.layout.ram_inst.bus_positions("rdata"), writeback.bus_positions("b")):
+            self.assertEqual(source.offset(Direction.SOUTH, 5), sink)
+        self.assertEqual(runner.pc, 0)
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(
             res.io_outputs,
-            (1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144),
+            (0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89),
         )
+        h = runner.harness
+        clocks = [inst.port("clk").pos for inst in (
+            runner.layout.pc_inst, runner.layout.rf_inst, runner.layout.out_inst, runner.layout.ram_inst,
+        )]
+        instruction_locks = [p.offset(Direction.NORTH) for p in runner.layout.instruction_inst.bus_positions("q")]
+        writeback_locks = writeback.bus_positions("y")
+        h.write("clk", 1)
+        for _ in range(500):
+            h.step_gt(1)
+            if any(h.sim.get_signal_at(pos) for pos in clocks):
+                self.assertTrue(all(h.sim.get_repeater_locked(p) for p in (*instruction_locks, *writeback_locks)))
+                break
+        else:
+            self.fail("The storage clock never followed the latch clocks")
+        h.sim.close()
 
     def test_spacious_density_profile_expands_volume_and_runs_cleanly(self) -> None:
         """Verify density='spacious' increases inter-macro clearance while executing identically."""

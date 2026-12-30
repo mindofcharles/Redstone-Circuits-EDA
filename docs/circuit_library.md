@@ -47,6 +47,7 @@ The active vertical-stack macros pack bit columns along `X` and word or operand 
 - **Vertical-Stack ROM (`build_dense_binary_rom`)**: Flush torch-tower NOR decoder and vertical read-bus wire-OR array (`~29.3%` occupancy at `16 x 16`).
 - **Latch and Register (`build_dense_binary_latch`, `build_dense_binary_register`)**: Compact repeater-locking data latch (`lock`, `d`, `q`) and rising-edge master-slave loadable register (`clk`, `we`, optional `rst`, `d`, `q`, `~34.6%` occupancy at 8 bits).
 - **Dense Adder and 10-Op ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)**: Vertical-stack `y_pitch = 4` ripple-carry arithmetic/logic core combined with three `build_dense_mux(3, 8)` barrel-shifter stages, an output mux, and four 3D-synthesized control/flag helper macros wired via `run_macro_flow` (`~21.2%` occupancy at 8 bits).
+- **Dense Incrementer (`build_dense_incrementer`)** uses alternating mirrored half-adders for a fixed increment, with the carry rising along the edge of each slice. The eight-bit module measures `8 x 31 x 4` and uses 298 blocks.
 - **Dense Vertical-Stack Multiplexer (`build_dense_mux`)**: `D = 7` vertical blade matching the RAM/ROM decoder and `GLASS`-diode read-bus geometry for arbitrary `N:1` selection.
 
 ## Arithmetic Logic Unit Operation Encoding

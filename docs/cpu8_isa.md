@@ -69,13 +69,19 @@ The two-pass assembler in `circuits.cpu8.sw.asm` (re-exported from `circuits.cpu
 
 `build_cpu8()` and `Cpu8Runner` expose three orthogonal configuration hooks:
 
-- `density="dense" | "spacious"`: `"dense"` (default, `31.37%` occupancy on `16 x 16` Fibonacci) packs subsystems into tight vertical slabs; `"spacious"` widens inter-macro corridors and routing margins for visual inspection in Minecraft.
+- `density="dense" | "spacious"` controls the subsystem spacing. The dense profile is the default. The spacious profile widens inter-macro corridors and routing margins for visual inspection in Minecraft.
 - `tech=DenseTech(...)`: Allows replacing individual subsystems (for example, swapping single-bank RAM for banked RAM via `DenseTech().with_overrides(ram=...)`) while dynamically recomputing neighboring positions from placed module bounds.
 - `flow=MacroFlowConfig(...)`: Overrides PathFinder margin schedules, iteration budgets, or post-routing passes.
 
 All storage arrays (`Register`, `RegisterFile`, and `RAM`) use rising-edge master-slave flip-flops with clock gating (`word_clk = clk AND we AND select`).
 
-To guarantee glitch-free single-cycle execution across irregular 3D wire delays, the external `clk` locks both the sixteen-bit instruction latch (`ir_latch`) and the eight-bit register writeback latch (`rf_wd_latch`) before a delayed `commit_clk` line reaches `PC`, `RegisterFile`, `RAM`, and `OUT`.
+The standard dense layout with 16 words each of program and data memory aligns the eight RAM read outputs with the writeback multiplexer and connects them in parallel across a four-block seam.
+
+The writeback multiplexer locks its own output repeaters so the selected value stays stable during register writes. A dedicated vertical incrementer produces `PC + 1`.
+
+The instruction latch's lock line drives the writeback latch. The final writeback lock tap then releases the storage clock to the program counter, register file, Random-Access Memory, and output register. These clock connections use glass transitions in place of torch towers to stay quiet during power-up.
+
+The general floorplan uses a separate writeback latch. The external clock locks both latches and a delayed commit line drives the storage blocks.
 
 Asserting synchronous reset (`rst == 1`) on a rising clock edge resets `PC` and `OUT` to `0x00` and suppresses `rf_we` and `ram_we` so reset never corrupts registers or data memory, even when recovering from `HALT`.
 
@@ -91,7 +97,7 @@ The whole-processor row includes all inter-module wiring; subsystem rows count t
 
 | Subsystem | Historical v1 | Historical v2 | Current (`density="dense"`) |
 | --- | ---: | ---: | ---: |
-| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **173,430 / 54,404 / 31.37%** |
+| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **177,284 / 51,809 / 29.22%** |
 | Program counter | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 | Instruction ROM | 36,480 / 6,827 / 18.71% | 26,880 / 4,612 / 17.16% | 11,137 / 3,258 / 29.25% |
 | Control | 75,816 / 11,084 / 14.62% | 108,072 / 8,520 / 7.88% | 92,450 / 4,028 / 4.36% |
@@ -100,6 +106,8 @@ The whole-processor row includes all inter-module wiring; subsystem rows count t
 | Data RAM | 216,384 / 24,252 / 11.21% | 43,264 / 7,855 / 18.16% | 8,120 / 5,068 / 62.41% |
 | Output register | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 
-The default dense processor measures **45 x 47 x 82** blocks along X, Y, and Z (`77.3x` smaller bounding volume than historical v1).
+The default dense processor measures **46 x 47 x 82** blocks along X, Y, and Z (`75.6x` smaller bounding volume than historical v1).
+
+The preceding macro-routed layout measured `45 x 47 x 82` and used 54,404 blocks. The revised writeback layout uses 2,595 fewer blocks and one additional column of bounding volume. Its straight RAM seam and latched multiplexer leave 135 top-level nets for PathFinder, down from 150 for the preceding layout.
 
 Program contents, bank counts, and `density="spacious"` change available routing space and resulting dimensions.

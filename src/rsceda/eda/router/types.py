@@ -95,6 +95,7 @@ class RouteNetSpec:
     name: str
     driver: TerminalPin
     sinks: list[TerminalPin]
+    allow_torch_vias: bool = True
 
 
 @dataclass
