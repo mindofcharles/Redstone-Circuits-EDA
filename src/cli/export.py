@@ -5,6 +5,8 @@ Usage examples:
     ./venv/bin/python -m cli.export alu8 --out ./exports/RSCEDA_ALU8
     ./venv/bin/python -m cli.export eda_adder8 --out ./exports/RSCEDA_EDA_Adder8
     ./venv/bin/python -m cli.export eda_alu4 --out ./exports/RSCEDA_EDA_ALU4
+    ./venv/bin/python -m cli.export dense_ram_bin --ram-words 16 --out ./exports/RSCEDA_DenseRAM_Bin
+    ./venv/bin/python -m cli.export dense_ram_hex --ram-words 16 --out ./exports/RSCEDA_DenseRAM_Hex
     ./venv/bin/python -m cli.export cpu8 --out ./exports/RSCEDA_RedCore8
     ./venv/bin/python -m cli.export cpu8_v2 --out ./exports/RSCEDA_RedCore8_V2
     ./venv/bin/python -m cli.export rv32i --out ./exports/RSCEDA_RV32I
@@ -17,8 +19,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-from circuits.cpu8 import assemble, build_cpu8, build_cpu8_v2
-from circuits.lib.arithmetic import build_alu
+from circuits.cpu8 import assemble, build_cpu8, build_cpu8_v2, build_cpu8_v3
+from circuits.lib.arithmetic import build_alu, build_dense_alu
+from circuits.lib.memory import (
+    build_dense_binary_ram,
+    build_dense_binary_ram_banked,
+    build_dense_binary_regfile,
+    build_dense_binary_rom,
+    build_dense_hex_ram,
+)
 from circuits.rv32i import build_rv32i_cpu, compile_c_to_elf, load_elf32
 from circuits.stdcells import (
     synthesize_adder_3d,
@@ -28,9 +37,14 @@ from circuits.stdcells import (
 )
 from rsceda.export.anvil import export_world_to_anvil, wrap_module_for_minecraft
 from rsceda.export.breakout import wrap_module_for_demo
+from rsceda.hdl.abutment import measure_occupancy
 from rsceda.hdl.module import Module
 from rsceda.sim.simulator import Simulator
-from rsceda.sim.types import Vec3
+from rsceda.sim.types import Direction, Vec3
+
+_DENSE_PRESETS = (
+    "dense_ram_bin", "dense_ram_hex", "dense_ram_banked", "dense_rf", "dense_rom", "dense_alu8",
+)
 
 _DEFAULT_CPU8_FIB_ASM = """
     LDI R1, 0
@@ -65,6 +79,60 @@ int main(void) {
 """
 
 
+def _build_dense_preset(
+    args: argparse.Namespace,
+) -> tuple[Module, str, Vec3, list[tuple[str, Vec3]], bool]:
+    preset = args.preset
+    defaults = {"dense_ram_banked": 64, "dense_rf": 8}
+    words = args.ram_words if args.ram_words is not None else defaults.get(preset, 16)
+    width = args.ram_width if args.ram_width is not None else (16 if preset == "dense_rom" else 8)
+    if preset == "dense_alu8":
+        raw = build_dense_alu(8)
+        title, input_name, output_name = "8-bit Dense Arithmetic Logic Unit", "a", "result"
+    elif preset == "dense_rom":
+        if words < 2 or words & (words - 1):
+            raise ValueError("ROM depth must be a power of two >= 2")
+        program = assemble(_DEFAULT_CPU8_FIB_ASM)[:words]
+        raw = build_dense_binary_rom(program + [0] * (words - len(program)), width)
+        title, input_name, output_name = f"Dense Binary ROM ({words}x{width})", "addr", "data"
+    else:
+        builders = {
+            "dense_ram_bin": (build_dense_binary_ram, "3D Binary Locking-Repeater RAM", "rdata"),
+            "dense_ram_hex": (build_dense_hex_ram, "3D 2-Comparator Hex RAM", "rdata"),
+            "dense_ram_banked": (build_dense_binary_ram_banked, "3D Banked Binary RAM", "rdata"),
+            "dense_rf": (build_dense_binary_regfile, "Dense Dual-Read Register File", "rdata1"),
+        }
+        build, label, output_name = builders[preset]
+        raw = build(words, width)
+        title, input_name = f"{label} ({words}x{width})", "clk"
+
+    density = measure_occupancy(raw)
+    sx, sy, sz = density.size
+    print(
+        f"      Built {title}: {sx}x{sy}x{sz} "
+        f"(vol={density.volume:,d}, blocks={density.block_count:,d}, occ={density.occupancy:.1%})"
+    )
+    mod = wrap_module_for_minecraft(raw, attach_input_levers=True, attach_output_lamps=True)
+    lo, hi = mod.bounds()
+    y_off = args.y_offset
+    x_mid, z_mid = (lo.x + hi.x) // 2, (lo.z + hi.z) // 2
+    spawn = Vec3(x_mid, hi.y + y_off + 12, lo.z - 8)
+    if input_name == "clk":
+        input_pos = mod.ports[input_name].pos
+        input_label = "Control levers (clk/we)"
+    else:
+        input_pos = mod.buses[input_name].positions[0]
+        input_label = f"Input levers ({input_name})"
+    output_names = (output_name, "rdata2") if preset == "dense_rf" else (output_name,)
+    landmarks = [(input_label, input_pos.up(y_off + 2))]
+    for name in output_names:
+        output_bus = mod.buses[name]
+        output_pos = output_bus.positions[0].offset(output_bus.bit_signal_dir(0), 4)
+        landmarks.append((f"Output lamps ({name})", output_pos.up(y_off + 2)))
+    landmarks.append(("Top overview", Vec3(x_mid, hi.y + y_off + 18, z_mid)))
+    return mod, f"RSCEDA {title}", spawn, landmarks, True
+
+
 def _build_preset(
     args: argparse.Namespace,
 ) -> tuple[Module, str, Vec3, list[tuple[str, Vec3]], bool]:
@@ -95,18 +163,32 @@ def _build_preset(
         title = f"RSCEDA ALU-{width} ({layout_name})"
         return mod, title, spawn, landmarks, default_settle
 
-    if args.preset in ("cpu8", "cpu8_v2"):
-        ram_w = args.ram_words if args.ram_words is not None else 8
+    if args.preset in _DENSE_PRESETS:
+        return _build_dense_preset(args)
+
+    if args.preset in ("cpu8", "cpu8_v2", "cpu8_v3"):
+        default_words = 16 if args.preset == "cpu8_v3" else 8
+        ram_w = args.ram_words if args.ram_words is not None else default_words
         prog = assemble(_DEFAULT_CPU8_FIB_ASM)
-        if args.preset == "cpu8_v2":
+        if args.preset == "cpu8_v3":
+            cpu, info = build_cpu8_v3(prog, ram_words=ram_w)
+            title = "RSCEDA RedCore-8 v3 (Dense 3D)"
+        elif args.preset == "cpu8_v2":
             cpu, info = build_cpu8_v2(prog, ram_words=ram_w)
+            title = "RSCEDA RedCore-8 v2 (3D Bit-Sliced)"
         else:
             cpu, info = build_cpu8(prog, ram_words=ram_w, layout=layout_name)
+            title = f"RSCEDA RedCore-8 ({layout_name})"
         mod = wrap_module_for_minecraft(
             cpu, attach_input_levers=True, attach_output_lamps=True
         )
         clk_p = mod.ports["clk"].pos
-        spawn = Vec3(clk_p.x - 2, clk_p.y + y_off + 32, clk_p.z + (12 if args.preset == "cpu8_v2" else -12))
+        view_side = -1 if args.preset == "cpu8" else 1
+        spawn = Vec3(clk_p.x - 2, clk_p.y + y_off + 32, clk_p.z + 12 * view_side)
+        control_view = Vec3(clk_p.x, clk_p.y + y_off + 2, clk_p.z + 3 * view_side)
+        if args.preset == "cpu8_v3":
+            spawn = clk_p.offset(Direction.EAST, 8).up(y_off + 5)
+            control_view = clk_p.offset(Direction.EAST, 3).up(y_off + 2)
         for label, inst in (
             ("Control levers (clk/rst)", None),
             ("PC Register", info.pc_inst),
@@ -118,12 +200,11 @@ def _build_preset(
             ("IO Output Register", info.out_inst),
         ):
             if inst is None:
-                landmarks.append((label, Vec3(clk_p.x, clk_p.y + y_off + 2, clk_p.z + (3 if args.preset == "cpu8_v2" else -3))))
+                landmarks.append((label, control_view))
             else:
                 b0 = inst.bus_positions(next(iter(inst.buses)))[0] if inst.buses else next(iter(inst.ports.values())).pos
                 landmarks.append((label, Vec3(b0.x, b0.y + y_off + 25, b0.z)))
         default_settle = True
-        title = "RSCEDA RedCore-8 v2 (3D Bit-Sliced)" if args.preset == "cpu8_v2" else f"RSCEDA RedCore-8 ({layout_name})"
         return mod, title, spawn, landmarks, default_settle
 
     if args.preset == "rv32i":
@@ -243,8 +324,10 @@ def main(argv: list[str] | None = None) -> int:
         choices=(
             "alu4",
             "alu8",
+            *_DENSE_PRESETS,
             "cpu8",
             "cpu8_v2",
+            "cpu8_v3",
             "rv32i",
             "eda_fa",
             "eda_dec24",
@@ -275,7 +358,13 @@ def main(argv: list[str] | None = None) -> int:
         "--ram-words",
         type=int,
         default=None,
-        help="RAM depth in words (defaults: 8 for cpu8, 32 for rv32i; power of two >= 2).",
+        help="Memory depth in words or register count for dense_rf (power of two >= 2).",
+    )
+    parser.add_argument(
+        "--ram-width",
+        type=int,
+        default=None,
+        help="Word width for dense memory presets (default: 16 for dense_rom, 8 otherwise).",
     )
     parser.add_argument(
         "--layout",

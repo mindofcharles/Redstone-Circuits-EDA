@@ -149,6 +149,8 @@ class PlacedInstance:
     mirror_z: bool
     ports: dict[str, Port]
     buses: dict[str, Bus]
+    lo: Vec3 | None = None
+    hi: Vec3 | None = None
 
     def port(self, name: str) -> Port:
         return self.ports[name]
@@ -161,6 +163,11 @@ class PlacedInstance:
 
     def bus_positions(self, name: str) -> tuple[Vec3, ...]:
         return self.buses[name].positions
+
+    def bounds(self) -> tuple[Vec3, Vec3]:
+        if self.lo is None or self.hi is None:
+            raise ValueError(f"PlacedInstance {self.name!r} has no blocks")
+        return self.lo, self.hi
 
 
 class Module:
@@ -421,6 +428,21 @@ class Module:
             for bname, bus in submodule._buses.items()
         }
 
+        if staged:
+            inst_lo = Vec3(
+                min(p.x for p, _, _, _ in staged),
+                min(p.y for p, _, _, _ in staged),
+                min(p.z for p, _, _, _ in staged),
+            )
+            inst_hi = Vec3(
+                max(p.x for p, _, _, _ in staged),
+                max(p.y for p, _, _, _ in staged),
+                max(p.z for p, _, _, _ in staged),
+            )
+        else:
+            inst_lo = None
+            inst_hi = None
+
         instance = PlacedInstance(
             name=inst_name,
             module_name=submodule.name,
@@ -430,6 +452,8 @@ class Module:
             mirror_z=mirror_z,
             ports=transformed_ports,
             buses=transformed_buses,
+            lo=inst_lo,
+            hi=inst_hi,
         )
         self._instances[inst_name] = instance
         return instance

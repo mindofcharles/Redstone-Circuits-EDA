@@ -130,10 +130,15 @@ class NativeSinkRouter:
                             self.other_sink_rep[vd] = 0xFE
                             dirty_osink.append(vd)
 
+            if idx.use_history_cost:
+                for pos, cost in idx.history.items():
+                    v = idx.vidx(*pos)
+                    self.fb_pen[v] = cost
+                    dirty_fb.append(v)
             fb_map = idx._net_fb_map.get(net_name)
             if fb_map:
                 for v, val in fb_map.items():
-                    self.fb_pen[v] = val
+                    self.fb_pen[v] += val
                     dirty_fb.append(v)
 
             plen = self.lib.eda_astar_route_sink(
@@ -186,6 +191,7 @@ class NativeSinkRouter:
                     cur_seg += 1
                 elif nmd == MODE_SOLID and ny > prev_pos.y:
                     cur_seg += 2
+                    rn.inverted.update((Vec3(nx, ny - 3, nz), Vec3(nx, ny - 2, nz)))
 
                 for _ in range(acnt):
                     ab = atom_cursor * 3

@@ -24,14 +24,16 @@ float eda_voxel_soft_penalty(
         return -1.0f;
     }
 
-    float pen = fb_pen[v];
+    /* A negative present weight requires isolation from committed nets. */
+    const int strict = pres_weight < 0.0f;
+    float pen = strict ? 0.0f : fb_pen[v];
     const uint8_t *rv = r_cnt + (size_t)v * RC_STRIDE;
     if (rv[RC_OCC] > 0) {
         pen += pres_weight * (1.5f + history[v]) * (float)rv[RC_OCC];
     }
 
     if (btype == BT_GLASS) {
-        return pen;
+        return strict && pen == 0.0f ? fb_pen[v] : pen;
     }
 
     if (btype == BT_DUST) {
@@ -67,7 +69,7 @@ float eda_voxel_soft_penalty(
                 if (ucnt) pen += pres_weight * (1.2f + history[vup]) * (float)ucnt;
             }
         }
-        return pen;
+        return strict && pen == 0.0f ? fb_pen[v] : pen;
     }
 
     if (btype >= BT_REP_N && btype <= BT_REP_W) {
@@ -94,7 +96,7 @@ float eda_voxel_soft_penalty(
                 if (cnt) pen += pres_weight * (1.2f + history[vs]) * (float)cnt;
             }
         }
-        return pen;
+        return strict && pen == 0.0f ? fb_pen[v] : pen;
     }
 
     if (btype == BT_SOLID) {
@@ -124,7 +126,7 @@ float eda_voxel_soft_penalty(
                            rn[RC_REP_N + d] + rn[RC_REP_N + EDA_OPP[d]];
             if (cnt) pen += pres_weight * (1.2f + history[vn]) * (float)cnt;
         }
-        return pen;
+        return strict && pen == 0.0f ? fb_pen[v] : pen;
     }
 
     if (btype == BT_TORCH) {
@@ -140,10 +142,10 @@ float eda_voxel_soft_penalty(
             uint32_t cnt = count_non_glass(r_cnt + (size_t)vn * RC_STRIDE);
             if (cnt) pen += pres_weight * (1.2f + history[vn]) * (float)cnt;
         }
-        return pen;
+        return strict && pen == 0.0f ? fb_pen[v] : pen;
     }
 
-    return pen;
+    return strict && pen == 0.0f ? fb_pen[v] : pen;
 }
 
 int eda_own_conflict(

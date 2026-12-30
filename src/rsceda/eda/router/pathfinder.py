@@ -15,8 +15,8 @@ from rsceda.eda.router.types import (
     RoutingResult,
     support_block_for,
 )
-from rsceda.hdl.module import Module, check_crosstalk
-from rsceda.sim.types import Block, BlockType, Direction, Vec3
+from rsceda.hdl.module import CrosstalkIssue, Module, check_crosstalk
+from rsceda.sim.types import HORIZONTAL_DIRECTIONS, Block, BlockType, Direction, Vec3
 
 
 def init_net_root(
@@ -124,6 +124,8 @@ def route_3d_pathfinder(
     max_iters: int = 35,
     max_expansions: int = 45_000,
     extra_reserved_air: set[Vec3] | None = None,
+    driver_pin_only: bool = False,
+    repair_congestion: bool = False,
 ) -> RoutingResult:
     """Route all nets in ``net_specs`` inside ``width x height x depth`` using 3D PathFinder."""
     net_allowed_fixed: dict[str, set[str]] = {}
@@ -137,7 +139,8 @@ def route_3d_pathfinder(
         allowed_pos: set[Vec3] = set()
         if spec.driver.cell_net is not None:
             allowed.add(spec.driver.cell_net)
-            drv_nets.add(spec.driver.cell_net)
+            if not driver_pin_only:
+                drv_nets.add(spec.driver.cell_net)
             allowed_pos.add(spec.driver.pin_pos)
         pin_throats[spec.driver.access_pos] = spec.name
         if spec.driver.is_primary_io and spec.driver.signal_dir is Direction.UP:
@@ -168,6 +171,8 @@ def route_3d_pathfinder(
     )
     idx.pin_throats = pin_throats
     idx.reserved_air = reserved_air
+    # Keep congestion history costly while the previous routes are ripped up.
+    idx.use_history_cost = repair_congestion
 
     native_lib = (
         load_native_router()
@@ -193,6 +198,7 @@ def route_3d_pathfinder(
             max_iters=max_iters,
             max_expansions=max_expansions,
             native_runner=native_runner,
+            repair_congestion=repair_congestion,
         )
     finally:
         if native_runner is not None:
@@ -213,6 +219,7 @@ def _run_pathfinder_loop(
     max_iters: int,
     max_expansions: int,
     native_runner: NativeSinkRouter | None,
+    repair_congestion: bool,
 ) -> RoutingResult:
     def _net_span(spec: RouteNetSpec) -> tuple[int, int, str]:
         xs = [spec.driver.access_pos.x] + [s.access_pos.x for s in spec.sinks]
@@ -288,11 +295,27 @@ def _run_pathfinder_loop(
             for pos, blk in rn.blocks.items():
                 if pos in m._blocks:
                     continue
-                m.set_block(pos, blk, net=rnet if pos in rn.tagged else None)
+                label = rnet if pos in rn.tagged else None
+                if repair_congestion and pos in rn.inverted:
+                    label = f"inv:{name}"
+                m.set_block(pos, blk, net=label)
 
         world = m.to_world(validate=False, verify_crosstalk=False)
         place_issues = world.check_placement()
         xtalk_issues = check_crosstalk(world, allowed_pairs=m._allowed_net_pairs)
+        if repair_congestion:
+            for name, rn in routed.items():
+                inverse = f"inv:{name}"
+                for pos in rn.inverted:
+                    for direction in HORIZONTAL_DIRECTIONS:
+                        receiver = pos.offset(direction)
+                        diode = world.get_block(receiver)
+                        if diode.is_diode and diode.facing is direction:
+                            label = world.get_net(receiver)
+                            if label and label != inverse:
+                                xtalk_issues.append(CrosstalkIssue(
+                                    pos, inverse, receiver, label, "diode reads the inverted part of a torch tower"
+                                ))
 
         bad_nets: set[str] = set()
         fb_pairs: list[tuple[Vec3, str]] = []
@@ -304,11 +327,19 @@ def _run_pathfinder_loop(
                     fb_pairs.append((p_chk, onet))
 
         for xi in xtalk_issues:
+            affected = []
             for p_chk, net_lbl in ((xi.pos_a, xi.net_a), (xi.pos_b, xi.net_b)):
-                if net_lbl.startswith("r_"):
-                    rn_name = net_lbl[2:]
-                    bad_nets.add(rn_name)
-                    fb_pairs.append((p_chk, rn_name))
+                if net_lbl.startswith(("r_", "inv:")):
+                    rn_name = net_lbl.split(":", 1)[1] if net_lbl.startswith("inv:") else net_lbl[2:]
+                    if rn_name in routed:
+                        affected.append(rn_name)
+                        fb_pairs.append((p_chk, rn_name))
+            if repair_congestion and affected:
+                # Keep the wider tree in place so a local coupling does not
+                # force both nets to find new routes at the same time.
+                bad_nets.add(max(affected, key=lambda name: _net_span(spec_by_name[name])))
+            else:
+                bad_nets.update(affected)
 
         cut_issues = 0
         for name, rn in routed.items():
@@ -328,21 +359,34 @@ def _run_pathfinder_loop(
     failed_nets: list[str] = []
     last_xtalk = 0
     iters_run = 0
+    retry_anchor: str | None = None
+
+    def _remove_route(name: str) -> None:
+        old_rn = routed.pop(name, None)
+        if old_rn is not None:
+            idx.remove_routed_net(old_rn)
 
     for it in range(1, max_iters + 1):
         iters_run = it
-        pres_weight = 6.0 * (1.26 ** min(it - 1, 11))
+        if repair_congestion:
+            pres_weight = 2.0 * (1.10 ** min(it - 1, 11))
+        else:
+            pres_weight = 6.0 * (1.26 ** min(it - 1, 11))
 
         if it == 1:
             failed_nets = [spec.name for spec in ordered_specs if not _route_one_net(spec, pres_weight)]
-            if failed_nets:
+            if len(failed_nets) > max(8, len(ordered_specs) // 3):
                 break
         else:
+            repairing_crosstalk = False
             overlap_nets, overlap_pos = _find_overlap_conflicts()
             for p in overlap_pos:
                 idx.bump_history(p, 1.5)
 
             rip_set = set(overlap_nets) | set(failed_nets)
+            if retry_anchor is not None and rip_set - {retry_anchor}:
+                rip_set.discard(retry_anchor)
+            retry_anchor = None
             if not rip_set:
                 xt_nets, fb_pairs, total_issues = _exact_verify_and_conflicts()
                 last_xtalk = total_issues
@@ -359,6 +403,9 @@ def _run_pathfinder_loop(
                     idx.bump_history(fp, 2.5)
                     idx.bump_feedback(fp, fn, 10.0, cap=36.0)
                 rip_set = xt_nets
+                if repair_congestion:
+                    repairing_crosstalk = True
+                    pres_weight = max(pres_weight, 8.0)
 
             if it >= 6 and it % 5 == 0 and len(rip_set) <= 4 and overlap_pos:
                 extra_nbrs: set[str] = set()
@@ -368,16 +415,40 @@ def _run_pathfinder_loop(
                             extra_nbrs.add(onet)
                 rip_set |= extra_nbrs
 
+            previously_failed = set(failed_nets)
+            stalled = repair_congestion and not overlap_pos and 0 < len(previously_failed) <= 3 and it % 4 == 0
             failed_nets = []
             rip_ordered = sorted(rip_set, key=lambda n: _net_span(spec_by_name[n]))
             if it % 2 == 0:
                 rip_ordered.reverse()
+
+            if repair_congestion:
+                # Clear the entire conflicting group before routing it again.
+                # Try hard-to-reach nets first so neighbors can detour around them.
+                for name in rip_ordered:
+                    _remove_route(name)
+                rip_ordered.sort(key=lambda name: name not in previously_failed)
             for name in rip_ordered:
-                old_rn = routed.pop(name, None)
-                if old_rn is not None:
-                    idx.remove_routed_net(old_rn)
-                if not _route_one_net(spec_by_name[name], pres_weight):
-                    failed_nets.append(name)
+                if not repair_congestion:
+                    _remove_route(name)
+                weight = pres_weight
+                if repair_congestion and name in previously_failed and it % 3 == 0:
+                    weight *= 0.5
+                if repairing_crosstalk and _route_one_net(spec_by_name[name], -1.0):
+                    continue
+                if _route_one_net(spec_by_name[name], weight):
+                    continue
+                if stalled and retry_anchor is None and name in previously_failed:
+                    # A last blocked net may need a fresh path through historical
+                    # congestion. Keep that path for one pass so neighbors can move.
+                    idx.use_history_cost = False
+                    try:
+                        if _route_one_net(spec_by_name[name], 0.0):
+                            retry_anchor = name
+                            continue
+                    finally:
+                        idx.use_history_cost = True
+                failed_nets.append(name)
 
         if it == 1 and not failed_nets:
             overlap_nets, _ = _find_overlap_conflicts()

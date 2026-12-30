@@ -1,0 +1,232 @@
+"""Unit tests for ultra-dense vertical-stack memory trio and datapath building blocks."""
+
+from __future__ import annotations
+
+import random
+import unittest
+
+from circuits.cpu8.sw.isa import eval_alu8
+from circuits.lib.arithmetic import (
+    AluOp,
+    build_dense_adder,
+    build_dense_alu,
+    build_dense_alu_core,
+)
+from circuits.lib.dense_mux import build_dense_mux
+from circuits.lib.memory import (
+    build_dense_binary_latch,
+    build_dense_binary_ram_banked,
+    build_dense_binary_regfile,
+    build_dense_binary_register,
+    build_dense_binary_rom,
+)
+from rsceda.hdl.abutment import measure_occupancy
+from rsceda.hdl.harness import CircuitHarness
+
+
+def _clock_pulse(tb: CircuitHarness, *, max_gt: int = 4_000) -> None:
+    tb.write("clk", 0)
+    tb.run_until_stable(max_gt=max_gt)
+    tb.write("clk", 1)
+    tb.run_until_stable(max_gt=max_gt)
+    tb.write("clk", 0)
+    tb.run_until_stable(max_gt=max_gt)
+
+
+class TestDenseMemoryTrio(unittest.TestCase):
+    def test_dense_binary_ram_banked_32x8_and_64x8(self) -> None:
+        for nw, banks, addrs in (
+            (32, 2, [0, 1, 15, 16, 17, 24, 31]),
+            (64, 4, [0, 7, 15, 16, 31, 32, 47, 48, 63]),
+        ):
+            mod = build_dense_binary_ram_banked(nw, 8, banks=banks)
+            rep = measure_occupancy(mod)
+            self.assertGreaterEqual(rep.occupancy, 0.35)
+            tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+            tb.write("clk", 0)
+            tb.write("we", 0)
+            tb.write("addr", 0)
+            tb.write("wdata", 0)
+            tb.run_until_stable(max_gt=4_000)
+
+            for a in addrs:
+                tb.write("addr", a)
+                tb.run_until_stable(max_gt=4_000)
+                self.assertEqual(tb.read("rdata"), 0)
+
+            rng = random.Random(nw * 13 + banks)
+            expected: dict[int, int] = {}
+            for a in addrs:
+                val = rng.randrange(256)
+                tb.write("addr", a)
+                tb.write("wdata", val)
+                tb.write("we", 1)
+                _clock_pulse(tb)
+                tb.write("we", 0)
+                tb.run_until_stable(max_gt=4_000)
+                expected[a] = val
+
+            for a in addrs:
+                tb.write("addr", a)
+                tb.run_until_stable(max_gt=4_000)
+                self.assertEqual(tb.read("rdata"), expected[a])
+
+    def test_dense_binary_regfile_dual_read_and_r0_hardwired(self) -> None:
+        mod = build_dense_binary_regfile(8, 8, zero_reg=True)
+        rep = measure_occupancy(mod)
+        self.assertGreaterEqual(rep.occupancy, 0.32)
+        self.assertLess(rep.volume, 18_000)
+
+        tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+        tb.write("clk", 0)
+        tb.write("we", 0)
+        tb.write("waddr", 0)
+        tb.write("wdata", 0)
+        tb.write("raddr1", 0)
+        tb.write("raddr2", 0)
+        tb.run_until_stable(max_gt=4_000)
+
+        vals = [0xFF, 0x11, 0x22, 0x44, 0x88, 0xA5, 0x5A, 0xF0]
+        for reg, val in enumerate(vals):
+            tb.write("waddr", reg)
+            tb.write("wdata", val)
+            tb.write("we", 1)
+            _clock_pulse(tb)
+            tb.write("we", 0)
+            tb.run_until_stable(max_gt=4_000)
+
+        exp = [0] + vals[1:]
+        for r1, r2 in ((0, 1), (1, 7), (3, 5), (6, 2), (4, 0), (7, 7)):
+            tb.write("raddr1", r1)
+            tb.write("raddr2", r2)
+            tb.run_until_stable(max_gt=4_000)
+            self.assertEqual(tb.read("rdata1"), exp[r1])
+            self.assertEqual(tb.read("rdata2"), exp[r2])
+
+    def test_dense_binary_rom_single_and_multi_bank(self) -> None:
+        rng = random.Random(101)
+        for nw, banks in ((16, 1), (32, 2), (64, 4)):
+            words = [rng.randrange(1 << 16) for _ in range(nw)]
+            mod = build_dense_binary_rom(words, 16, banks=banks)
+            tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+            sample = list(range(nw)) if nw <= 16 else [0, 1, 7, 15, 16, 23, nw - 2, nw - 1]
+            tb.verify_vectors([({"addr": a}, {"data": words[a]}) for a in sample], max_gt=600)
+
+
+class TestDenseDatapathBuildingBlocks(unittest.TestCase):
+    def test_dense_binary_latch_and_reset_register(self) -> None:
+        lat = build_dense_binary_latch(16)
+        self.assertGreaterEqual(measure_occupancy(lat).occupancy, 0.48)
+        tb = CircuitHarness.for_module(lat, validate=True, verify_crosstalk=True)
+        tb.write("lock", 0)
+        for val in (0x0000, 0xFFFF, 0xA55A, 0x1234):
+            tb.write("d", val)
+            tb.run_until_stable(max_gt=200)
+            self.assertEqual(tb.read("q"), val)
+            tb.write("lock", 1)
+            tb.run_until_stable(max_gt=200)
+            tb.write("d", val ^ 0xFFFF)
+            tb.run_until_stable(max_gt=200)
+            self.assertEqual(tb.read("q"), val)
+            tb.write("lock", 0)
+            tb.run_until_stable(max_gt=200)
+
+        reg = build_dense_binary_register(8, has_reset=True)
+        self.assertLess(measure_occupancy(reg).volume, 1_000)
+        rtb = CircuitHarness.for_module(reg, validate=True, verify_crosstalk=True)
+        rtb.write("clk", 0)
+        rtb.write("we", 0)
+        rtb.write("rst", 0)
+        rtb.write("d", 0xAB)
+        rtb.run_until_stable(max_gt=200)
+        self.assertEqual(rtb.read("q"), 0)
+
+        rtb.write("we", 1)
+        rtb.write("d", 0xAB)
+        rtb.run_until_stable(max_gt=200)
+        rtb.write("clk", 1)
+        rtb.step_rt(3)
+        rtb.write("d", 0x55)
+        rtb.run_until_stable(max_gt=200)
+        self.assertEqual(rtb.read("q"), 0xAB)
+        rtb.write("clk", 0)
+        rtb.run_until_stable(max_gt=200)
+        self.assertEqual(rtb.read("q"), 0xAB)
+
+        rtb.write("we", 0)
+        rtb.write("rst", 1)
+        rtb.run_until_stable(max_gt=200)
+        _clock_pulse(rtb, max_gt=300)
+        rtb.write("rst", 0)
+        rtb.run_until_stable(max_gt=200)
+        self.assertEqual(rtb.read("q"), 0)
+
+    def test_dense_mux_2_3_4_8(self) -> None:
+        for n in (2, 3, 4, 8):
+            mod = build_dense_mux(n, 8)
+            tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+            vals = [0x11, 0x22, 0x44, 0x88, 0xA5, 0x5A, 0xF0, 0x0F][:n]
+            names = ("a", "b", "c", "d")[:n] if n <= 4 else tuple(f"in_{i}" for i in range(n))
+            vecs = []
+            for s in range(4 if n == 3 else n):
+                inp = {names[i]: vals[i] for i in range(n)}
+                inp["sel"] = s
+                vecs.append((inp, {"y": vals[2] if (n == 3 and s == 3) else vals[s]}))
+            tb.verify_vectors(vecs, max_gt=250)
+
+    def test_dense_adder_alu_core_and_full_10op_alu8(self) -> None:
+        add = build_dense_adder(8)
+        self.assertLess(measure_occupancy(add).volume, 3_000)
+        atb = CircuitHarness.for_module(add, validate=True, verify_crosstalk=True)
+        atb.verify_vectors(
+            [
+                ({"a": a, "b": b, "cin": c}, {"sum": (a + b + c) & 0xFF, "cout": int(a + b + c >= 256)})
+                for a, b, c in ((0, 0, 0), (255, 0, 1), (0xAA, 0x55, 1), (0x7F, 0x01, 0), (123, 45, 1))
+            ],
+            max_gt=300,
+        )
+
+        core = build_dense_alu_core(8)
+        ctb = CircuitHarness.for_module(core, validate=True, verify_crosstalk=True)
+        ctb.verify_vectors(
+            [
+                ({"a": 0xF0, "b": 0x3C, "is_sub": 0, "nen_sum": 0, "nen_p": 1, "nen_g": 1}, {"y": 0x2C, "cout": 1}),
+                ({"a": 0xF0, "b": 0x3C, "is_sub": 1, "nen_sum": 0, "nen_p": 1, "nen_g": 1}, {"y": 0xB4, "cout": 1}),
+                ({"a": 0xF0, "b": 0x3C, "is_sub": 0, "nen_sum": 1, "nen_p": 0, "nen_g": 1}, {"y": 0xCC}),
+                ({"a": 0xF0, "b": 0x3C, "is_sub": 0, "nen_sum": 1, "nen_p": 0, "nen_g": 0}, {"y": 0xFC}),
+                ({"a": 0xF0, "b": 0x3C, "is_sub": 0, "nen_sum": 1, "nen_p": 1, "nen_g": 0}, {"y": 0x30}),
+            ],
+            max_gt=300,
+        )
+
+        alu = build_dense_alu(8)
+        self.assertLess(measure_occupancy(alu).volume, 60_000)
+        utb = CircuitHarness.for_module(alu, validate=True, verify_crosstalk=True)
+        ops = (
+            AluOp.ADD,
+            AluOp.SUB,
+            AluOp.AND,
+            AluOp.OR,
+            AluOp.XOR,
+            AluOp.SLL,
+            AluOp.SRL,
+            AluOp.SRA,
+            AluOp.SLT,
+            AluOp.SLTU,
+        )
+        pairs = ((0, 0), (0xF0, 3), (0x7F, 1), (0x80, 1), (0x55, 0xAA), (0xFF, 5), (9, 9))
+        utb.verify_vectors(
+            [
+                (
+                    {"a": a, "b": b, "op": int(op)},
+                    {"result": eval_alu8(a, b, int(op))[0], "zero": int(eval_alu8(a, b, int(op))[1])},
+                )
+                for op in ops
+                for a, b in pairs
+            ],
+            max_gt=400,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

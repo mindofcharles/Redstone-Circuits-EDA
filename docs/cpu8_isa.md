@@ -75,3 +75,28 @@ To prevent write-path glitches in a single-cycle datapath without extra pipeline
 - On the clock rising edge (`clk: 0 -> 1`), `IR_latch` locks within two Redstone ticks, before the updated `PC` value traverses `ROM`, holding the decoded instruction, destination address, and write-enable lines stable for the entire high phase while `PC`, `RegisterFile`, `RAM`, and `OUT` commit their updates.
 - On the clock falling edge (`clk: 1 -> 0`), clock-gated write clocks drop immediately before `IR_latch` reopens to fetch the next instruction.
 - Asserting synchronous reset (`rst == 1`) on a rising clock edge resets `PC` and `OUT` to `0x00` and suppresses `rf_we` and `ram_we` so reset never corrupts registers or data memory, even when recovering from `HALT`.
+
+In v3, the external clock closes the instruction and writeback data latches before a delayed storage clock reaches the program counter, register file, RAM, and output register.
+
+## Physical Layout Benchmark
+
+All three versions were built with the export preset's Fibonacci program, 16 instruction words, 16 data words, and their default layouts.
+The v3 route was measured with `PYTHONHASHSEED=0`.
+Each table entry gives **bounding-box volume / placed blocks / occupancy** before attaching demonstration levers and lamps.
+The whole-processor measurements include the interconnect.
+Subsystem rows count the blocks owned by each instantiated component.
+The v3 control volume encloses the separated control ROM, write-enable logic, and branch logic.
+
+| Subsystem | v1 | v2 | v3 |
+| --- | ---: | ---: | ---: |
+| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **173,430 / 54,404 / 31.37%** |
+| Program counter | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
+| Instruction ROM | 36,480 / 6,827 / 18.71% | 26,880 / 4,612 / 17.16% | 11,137 / 3,258 / 29.25% |
+| Control | 75,816 / 11,084 / 14.62% | 108,072 / 8,520 / 7.88% | 92,450 / 4,028 / 4.36% |
+| Register file | 171,072 / 16,353 / 9.56% | 57,024 / 7,366 / 12.92% | 15,972 / 5,475 / 34.28% |
+| Arithmetic Logic Unit | 198,000 / 15,251 / 7.70% | 565,110 / 17,643 / 3.12% | 45,675 / 9,703 / 21.24% |
+| Data RAM | 216,384 / 24,252 / 11.21% | 43,264 / 7,855 / 18.16% | 8,120 / 5,068 / 62.41% |
+| Output register | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
+
+The v3 processor measures **45 x 47 x 82** blocks along X, Y, and Z.
+The program contents and bank counts affect available routing space and can change the measurements.

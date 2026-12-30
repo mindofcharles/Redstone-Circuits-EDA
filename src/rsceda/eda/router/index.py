@@ -54,6 +54,7 @@ class VoxelIndex:
         self.routed_at: dict[Vec3, list[tuple[str, Block, bool]]] = {}
         self.no_solid_at: dict[Vec3, set[str]] = {}
         self.history: dict[Vec3, float] = {}
+        self.use_history_cost = False
         self.feedback_penalty: dict[tuple[Vec3, str], float] = {}
         self.pin_throats: dict[Vec3, str] = {}
         self.reserved_air: set[Vec3] = set()
@@ -107,12 +108,18 @@ class VoxelIndex:
                 dirty.add(p)
 
         base_mask = bytearray([0xFF]) * N
+        fixed_blocks = self.fixed_blocks
+        reserved_air = self.reserved_air
         for p in dirty:
+            v = (p.x * H + p.y) * D + p.z
+            if p in fixed_blocks or p in reserved_air:
+                base_mask[v] = 0
+                continue
             m = 0
             for bt, blk in enumerate(BTYPE_TO_BLOCK):
                 if not compute_fixed_conflict(self, p, blk, "__none__", bt != BT_GLASS):
                     m |= 1 << bt
-            base_mask[(p.x * H + p.y) * D + p.z] = m
+            base_mask[v] = m
 
         fnet_positions: dict[str, list[Vec3]] = {}
         for p, fn in self.fixed_nets.items():
@@ -136,11 +143,15 @@ class VoxelIndex:
                         for zz in range(z0, z1 + 1):
                             local_dirty.add(Vec3(xx, yy, zz))
             for p in local_dirty:
+                v = (p.x * H + p.y) * D + p.z
+                if p in fixed_blocks or p in reserved_air:
+                    net_mask[v] = 0
+                    continue
                 m = 0
                 for bt, blk in enumerate(BTYPE_TO_BLOCK):
                     if not compute_fixed_conflict(self, p, blk, spec.name, bt != BT_GLASS):
                         m |= 1 << bt
-                net_mask[(p.x * H + p.y) * D + p.z] = m
+                net_mask[v] = m
             self._net_hard_ok[spec.name] = net_mask
             drv_vs: list[tuple[int, int]] = []
             for fn in self.net_allowed_driver_nets.get(spec.name, ()):

@@ -12,6 +12,7 @@ from circuits.cpu8 import (
     build_cpu8_immgen,
 )
 from rsceda.hdl.harness import CircuitHarness
+from rsceda.hdl.abutment import measure_occupancy
 
 
 def _expected_control(op_int: int, func: int, zero: int, res0: int, rst: int) -> dict[str, int]:
@@ -108,9 +109,16 @@ class TestRedCore8V2Submodules(unittest.TestCase):
         tb.verify_vectors(vectors, max_gt=400)
 
 
-class TestRedCore8V2Hardware(unittest.TestCase):
+class RedCore8ProgramChecks:
+    """Run the same machine programs on both compact RedCore-8 implementations."""
+
+    version: str
+    fibonacci_start = 1
+    fibonacci_ram_words = 8
+    minimum_fibonacci_occupancy = 0.0
+
     def test_alu_branches_r0_immutability_reset_and_crosstalk(self) -> None:
-        """Full 3D v2 CPU crosstalk check + ALU ops, signed/unsigned branches, R0=0, and reset."""
+        """Check crosstalk, ALU operations, branches, the zero register, and reset."""
         src = """
             LDI R0, 0xFF
             ADD R1, R0, R0
@@ -142,7 +150,7 @@ class TestRedCore8V2Hardware(unittest.TestCase):
             OUT R5
             HALT
         """
-        runner = Cpu8Runner(src, ram_words=8, version="v2", verify_crosstalk=True)
+        runner = Cpu8Runner(src, ram_words=8, version=self.version, verify_crosstalk=True)
         res = runner.run_until_halt(max_cycles=60, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(res.io_outputs, (6,))
@@ -162,10 +170,10 @@ class TestRedCore8V2Hardware(unittest.TestCase):
         self.assertTrue(res2.halted)
         self.assertEqual(res2.final_io_out, 6)
 
-    def test_fibonacci_sequence_on_v2_cpu(self) -> None:
+    def test_fibonacci_sequence(self) -> None:
         """Execute a Fibonacci loop and verify all 12 outputs cycle-by-cycle against golden ref."""
-        src = """
-            LDI R1, 1
+        src = f"""
+            LDI R1, {self.fibonacci_start}
             LDI R2, 1
             LDI R3, 12
         loop:
@@ -177,16 +185,23 @@ class TestRedCore8V2Hardware(unittest.TestCase):
             BNE R3, R0, loop
             HALT
         """
-        runner = Cpu8Runner(src, ram_words=8, version="v2", verify_crosstalk=False)
+        runner = Cpu8Runner(
+            src, ram_words=self.fibonacci_ram_words, version=self.version,
+            verify_crosstalk=self.version == "v3",
+        )
+        density = measure_occupancy(runner.module)
+        self.assertGreaterEqual(density.occupancy, self.minimum_fibonacci_occupancy, density)
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(
             res.io_outputs,
-            (1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144),
+            (0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144)[
+                self.fibonacci_start : self.fibonacci_start + 12
+            ],
         )
 
-    def test_ram_indirect_pointer_array_sum_v2(self) -> None:
-        """Write [10, 20, 30, 40, 50] into Hex RAM via pointer loop, then sum back via LD."""
+    def test_ram_indirect_pointer_array_sum(self) -> None:
+        """Write [10, 20, 30, 40, 50] into RAM via a pointer loop and sum it via LD."""
         src = """
             LDI R1, 2
             LDI R2, 10
@@ -211,13 +226,15 @@ class TestRedCore8V2Hardware(unittest.TestCase):
             OUT R4
             HALT
         """
-        runner = Cpu8Runner(src, ram_words=16, version="v2", verify_crosstalk=False)
+        runner = Cpu8Runner(
+            src, ram_words=16, version=self.version, verify_crosstalk=self.version == "v3"
+        )
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(res.io_outputs, (150,))
 
-    def test_nested_subroutine_calls_with_ram_stack_v2(self) -> None:
-        """Verify JAL/JALR nested subroutine calls with RA saved/restored on Hex RAM stack."""
+    def test_nested_subroutine_calls_with_ram_stack(self) -> None:
+        """Verify JAL/JALR calls with the return address saved in RAM."""
         src = """
             LDI SP, 15
             LDI R1, 7
@@ -246,13 +263,15 @@ class TestRedCore8V2Hardware(unittest.TestCase):
         mul_done:
             RET
         """
-        runner = Cpu8Runner(src, ram_words=16, version="v2", verify_crosstalk=False)
+        runner = Cpu8Runner(
+            src, ram_words=16, version=self.version, verify_crosstalk=self.version == "v3"
+        )
         res = runner.run_until_halt(max_cycles=150, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(res.io_outputs, (126,))
 
-    def test_autonomous_clock_generator_execution_v2(self) -> None:
-        """Attach a real 3D Redstone ClockGenerator and let RedCore-8 v2 self-clock to HALT."""
+    def test_autonomous_clock_generator_execution(self) -> None:
+        """Run RedCore-8 to HALT using a Redstone clock generator."""
         src = """
             LDI R1, 21
             ST  [R0 + 3], R1
@@ -262,8 +281,8 @@ class TestRedCore8V2Hardware(unittest.TestCase):
             HALT
         """
         hp = 1500
-        top, _ = build_clocked_cpu8(src, half_period_rt=hp, ram_words=8, version="v2")
-        tb = CircuitHarness.for_module(top, validate=True, verify_crosstalk=False)
+        top, _ = build_clocked_cpu8(src, half_period_rt=hp, ram_words=8, version=self.version)
+        tb = CircuitHarness.for_module(top, validate=True, verify_crosstalk=self.version == "v3")
         tb.write("rst", 0)
         tb.write("enable", 1)
 
@@ -275,6 +294,10 @@ class TestRedCore8V2Hardware(unittest.TestCase):
         self.assertEqual(tb.read("halted"), 1)
         self.assertEqual(tb.read("io_out"), 42)
         self.assertEqual(tb.read("pc"), 5)
+
+
+class TestRedCore8V2Hardware(RedCore8ProgramChecks, unittest.TestCase):
+    version = "v2"
 
     def test_v2_volume_reduction_vs_v1(self) -> None:
         """Verify RedCore-8 v2 achieves >3x smaller bounding volume and >10x narrower X than v1."""

@@ -9,6 +9,7 @@ from circuits.lib.layout import LayoutConfig
 from circuits.cpu8.sw.asm import assemble
 from circuits.cpu8.hw.cpu import Cpu8LayoutInfo, build_cpu8
 from circuits.cpu8.hw.v2 import build_cpu8_v2
+from circuits.cpu8.hw.v3 import build_cpu8_v3
 from circuits.cpu8.sw.isa import Cpu8ReferenceModel, Cpu8Snapshot
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
@@ -49,7 +50,11 @@ class Cpu8Runner:
         self.ram_words = ram_words
         self.rom_words = rom_words
         self.version = version
-        if version == "v2":
+        if version == "v3":
+            self.module, self.layout = build_cpu8_v3(
+                self.words, ram_words=ram_words, rom_words=rom_words
+            )
+        elif version == "v2":
             self.module, self.layout = build_cpu8_v2(
                 self.words, ram_words=ram_words, rom_words=rom_words
             )
@@ -58,7 +63,9 @@ class Cpu8Runner:
                 self.words, ram_words=ram_words, rom_words=rom_words, layout=layout
             )
         else:
-            raise ValueError(f"Unsupported cpu8 version: {version!r} (expected 'v1' or 'v2')")
+            raise ValueError(
+                f"Unsupported cpu8 version: {version!r} (expected 'v1', 'v2', or 'v3')"
+            )
         self.harness = CircuitHarness.for_module(
             self.module,
             validate=validate,
@@ -172,43 +179,51 @@ def build_clocked_cpu8(
     Outputs: ``clk``, ``pc`` (8-bit), ``io_out`` (8-bit), ``halted``.
     """
     words = assemble(program) if isinstance(program, str) else [w & 0xFFFF for w in program]
-    if version == "v2":
+    if version == "v3":
+        cpu, info = build_cpu8_v3(words, ram_words=ram_words, rom_words=rom_words)
+    elif version == "v2":
         cpu, info = build_cpu8_v2(words, ram_words=ram_words, rom_words=rom_words)
     elif version == "v1":
         cpu, info = build_cpu8(words, ram_words=ram_words, rom_words=rom_words, layout=layout)
     else:
-        raise ValueError(f"Unsupported cpu8 version: {version!r} (expected 'v1' or 'v2')")
+        raise ValueError(
+            f"Unsupported cpu8 version: {version!r} (expected 'v1', 'v2', or 'v3')"
+        )
     clk_gen = build_clock_generator(half_period_rt=half_period_rt)
 
     top = Module(f"clocked_{cpu.name}")
     cpu_inst = top.place(cpu, at=(0, 0, 0), name="cpu")
-    cpu_clk_p = cpu_inst.port_pos("clk")  # (0, 0, 0), signal_dir=NORTH
-
-    # Place ClockGenerator South-West of cpu.clk, rotated 90 deg CCW (rot_cw=3) so its
-    # clk output faces NORTH directly toward cpu.clk (0, 0, 0)!
+    cpu_clk = cpu_inst.port("clk")
+    direction = cpu_clk.signal_dir
+    assert direction is not None
+    rotation = (Direction.EAST, Direction.SOUTH, Direction.WEST, Direction.NORTH).index(direction)
+    spacing = 4
     tmp = Module("_tmp_clk")
-    t_inst = tmp.place(clk_gen, at=(0, 0, 0), rot_cw=3, name="cg")
+    t_inst = tmp.place(clk_gen, rot_cw=rotation, name="cg")
     t_clk_out = t_inst.port_pos("clk")
-    ox = cpu_clk_p.x - t_clk_out.x
-    oz = (cpu_clk_p.z + 4) - t_clk_out.z
-    cg_inst = top.place(clk_gen, at=(ox, -1, oz), rot_cw=3, name="clk_gen")
+    target = cpu_clk.pos.offset(direction.opposite, spacing)
+    origin = Vec3(target.x - t_clk_out.x, target.y - t_clk_out.y, target.z - t_clk_out.z)
+    cg_inst = top.place(clk_gen, at=origin, rot_cw=rotation, name="clk_gen")
     cg_out = cg_inst.port_pos("clk")
 
-    # Connect cg_out (y=0, z=4) North to cpu.clk (y=0, z=0)
     route_straight(
         top,
-        (cg_out.x, 0, cg_out.z - 1),
-        Direction.NORTH,
-        (cg_out.z - 1) - (cpu_clk_p.z + 1),
+        cg_out.offset(direction),
+        direction,
+        spacing - 2,
         repeater_interval=10,
         net="clk_link",
     )
-    top.allow_net_coupling("clk_gen.out", "clk_link")
-    top.allow_net_coupling("clk_link", "cpu.bp_clk")
+    for pos in (cg_out, cpu_clk.pos):
+        net = top._nets.get(pos)
+        if net is not None:
+            top.allow_net_coupling("clk_link", net)
 
-    top.add_port("enable", cg_inst.port_pos("enable"), PortDirection.INPUT, signal_dir=Direction.NORTH)
-    top.add_port("rst", cpu_inst.port_pos("rst"), PortDirection.INPUT, signal_dir=Direction.NORTH)
-    top.add_port("clk", cg_out, PortDirection.OUTPUT, signal_dir=Direction.NORTH)
+    enable = cg_inst.port("enable")
+    rst = cpu_inst.port("rst")
+    top.add_port("enable", enable.pos, PortDirection.INPUT, signal_dir=enable.signal_dir)
+    top.add_port("rst", rst.pos, PortDirection.INPUT, signal_dir=rst.signal_dir)
+    top.add_port("clk", cg_out, PortDirection.OUTPUT, signal_dir=direction)
     top.add_bus("pc", cpu_inst.bus_positions("pc"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     top.add_bus("io_out", cpu_inst.bus_positions("io_out"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     top.add_port("halted", cpu_inst.port_pos("halted"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)

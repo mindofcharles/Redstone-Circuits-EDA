@@ -1,5 +1,12 @@
 """Modular 3D Redstone hardware description, routing, backplane, and verification framework."""
 
+from rsceda.hdl.abutment import (
+    DensityReport,
+    connect_abutted_bus_z,
+    measure_occupancy,
+    place_face_abutted,
+    tile_blades_z,
+)
 from rsceda.hdl.backplane import BackplaneNet, BackplaneRouter
 from rsceda.hdl.harness import (
     CircuitHarness,
@@ -34,12 +41,16 @@ __all__ = [
     "CollisionError",
     "CrosstalkError",
     "CrosstalkIssue",
+    "DensityReport",
     "Module",
     "PlacedInstance",
     "Port",
     "PortDirection",
     "RouteResult",
     "WaveformRecorder",
+    "connect_abutted_bus_z",
+    "measure_occupancy",
+    "place_face_abutted",
     "place_glass_ladder",
     "place_staircase",
     "place_torch_tower",
@@ -47,4 +58,5 @@ __all__ = [
     "route_bus",
     "route_manhattan",
     "route_straight",
+    "tile_blades_z",
 ]

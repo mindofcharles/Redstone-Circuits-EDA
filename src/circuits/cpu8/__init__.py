@@ -5,8 +5,10 @@ from circuits.cpu8.hw import (
     build_cpu8,
     build_cpu8_control,
     build_cpu8_control_v2,
+    build_cpu8_control_v3,
     build_cpu8_immgen,
     build_cpu8_v2,
+    build_cpu8_v3,
 )
 from circuits.cpu8.runner import Cpu8Runner, Cpu8RunResult, build_clocked_cpu8
 from circuits.cpu8.sw import (
@@ -49,8 +51,10 @@ __all__ = [
     "build_cpu8",
     "build_cpu8_control",
     "build_cpu8_control_v2",
+    "build_cpu8_control_v3",
     "build_cpu8_immgen",
     "build_cpu8_v2",
+    "build_cpu8_v3",
     "decode_inst",
     "disassemble",
     "disassemble_word",

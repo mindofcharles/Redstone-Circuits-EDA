@@ -177,8 +177,12 @@ def eval_voxel_soft_penalty(
     if idx.has_fixed_conflict(pos, blk, net_name, is_tagged):
         return None
 
-    pen = idx.feedback_penalty.get((pos, net_name), 0.0)
+    feedback = idx.feedback_penalty.get((pos, net_name), 0.0)
     hist = idx.history.get(pos, 0.0)
+    if idx.use_history_cost:
+        feedback += hist
+    strict = pres_weight < 0.0
+    pen = 0.0 if strict else feedback
 
     others = idx.routed_at.get(pos)
     if others:
@@ -188,7 +192,7 @@ def eval_voxel_soft_penalty(
 
     kind = blk.kind
     if kind is BlockType.GLASS:
-        return pen
+        return (None if pen < 0.0 else feedback) if strict else pen
 
     def _other_at(p: Vec3) -> list[tuple[str, Block, bool]]:
         lst = idx.routed_at.get(p)
@@ -265,4 +269,4 @@ def eval_voxel_soft_penalty(
                 if ob.kind is not BlockType.GLASS:
                     pen += pres_weight * (1.2 + idx.history.get(p_adj, 0.0))
 
-    return pen
+    return (None if pen < 0.0 else feedback) if strict else pen

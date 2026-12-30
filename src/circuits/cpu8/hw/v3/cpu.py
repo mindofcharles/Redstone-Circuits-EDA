@@ -1,0 +1,443 @@
+"""Macro-routed RedCore-8 v3 with vertically stacked binary memory and datapath."""
+
+from __future__ import annotations
+
+from copy import copy
+
+from circuits.cpu8.hw.context import Cpu8LayoutInfo
+from circuits.cpu8.hw.v3.control import (
+    CTRL_ROM_V3_WORDS,
+    _B_ALUB_SEL0,
+    _B_ALUB_SEL1,
+    _B_ALU_OP3,
+    _B_HALTED,
+    _B_IS_ALU,
+    _B_IS_BEQ,
+    _B_IS_BGE,
+    _B_IS_BLT_U,
+    _B_IS_BNE,
+    _B_IS_JALR,
+    _B_NPC_SEL1,
+    _B_OP0_FORCE,
+    _B_OP1_FORCE,
+    _B_PC_WE,
+    _B_RAW_OUT,
+    _B_RAW_RAM,
+    _B_RAW_RF,
+    _B_WB_SEL0,
+    _B_WB_SEL1,
+    _CTRL_ROM_V3_WIDTH,
+    _build_ctrl_gate_macros,
+)
+from circuits.lib.arithmetic.dense_adder import build_dense_adder
+from circuits.lib.arithmetic.dense_alu import build_dense_alu
+from circuits.lib.dense_mux import build_dense_mux
+from circuits.lib.memory.dense_binary_latch import (
+    build_dense_binary_latch,
+    build_dense_binary_register,
+)
+from circuits.lib.memory.dense_binary_ram import build_dense_binary_ram
+from circuits.lib.memory.dense_binary_ram_banked import build_dense_binary_ram_banked
+from circuits.lib.memory.dense_binary_regfile import build_dense_binary_regfile
+from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
+from rsceda.eda.macro_router import MacroNet, MacroPin, route_macros_3d
+from rsceda.hdl.harness import horizontal_lever_keepout
+from rsceda.hdl.module import Module, PlacedInstance, PortDirection
+from rsceda.sim.types import Block, Direction, Vec3
+
+
+def _place_norm(
+    parent: Module,
+    sub: Module,
+    lo_target: tuple[int, int, int],
+    name: str,
+    *,
+    rot_cw: int = 0,
+    mirror_z: bool = False,
+) -> PlacedInstance:
+    probe = Module("_p")
+    probe.place(sub, at=(0, 0, 0), rot_cw=rot_cw, mirror_z=mirror_z, name="p")
+    b = probe.bounds()
+    assert b is not None
+    lo, _ = b
+    return parent.place(
+        sub,
+        at=(lo_target[0] - lo.x, lo_target[1] - lo.y, lo_target[2] - lo.z),
+        rot_cw=rot_cw,
+        mirror_z=mirror_z,
+        name=name,
+    )
+
+
+def _add_ext_repeater(
+    m: Module,
+    pos: Vec3,
+    direction: Direction,
+    net: str,
+) -> MacroPin:
+    m.set_block(pos.down(), Block.solid() if pos.y <= 0 else Block.glass(), allow_shared_solid=True)
+    m.set_block(pos, Block.repeater(direction, delay=1), net=net)
+    return MacroPin(pos=pos, signal_dir=direction, cell_net=net, is_primary_io=False)
+
+
+def build_cpu8_v3(
+    program: list[int] | tuple[int, ...],
+    *,
+    ram_words: int = 16,
+    rom_words: int | None = None,
+) -> tuple[Module, Cpu8LayoutInfo]:
+    """Build the ultra-dense 3D macro-routed RedCore-8 v3 CPU.
+
+    The named ports match the other RedCore-8 implementations.
+    - Inputs: ``clk`` and ``rst`` (WEST at ``y = 0``)
+    - Outputs: ``pc`` (8-bit SOUTH), ``io_out`` (8-bit SOUTH), ``halted`` (1-bit SOUTH)
+    """
+    if not program:
+        raise ValueError("program must contain at least one 16-bit instruction")
+    if not 2 <= ram_words <= 256 or (ram_words & (ram_words - 1)) != 0:
+        raise ValueError("ram_words must be a power of two from 2 to 256")
+
+    eff_rom_words = 2
+    while eff_rom_words < len(program):
+        eff_rom_words <<= 1
+    if rom_words is not None:
+        if rom_words < max(2, len(program)) or (rom_words & (rom_words - 1)) != 0:
+            raise ValueError("rom_words must be a power of two >= max(2, len(program))")
+        eff_rom_words = rom_words
+    if eff_rom_words > 256:
+        raise ValueError("RedCore-8 supports at most 256 instructions")
+
+    padded_prog = [w & 0xFFFF for w in program] + [0] * (eff_rom_words - len(program))
+    rom_ab = eff_rom_words.bit_length() - 1
+    ram_ab = ram_words.bit_length() - 1
+
+    m = Module(f"redcore8_v3_rom{eff_rom_words}_ram{ram_words}")
+
+    # =========================================================================
+    # 1. Build compact vertical-stack binary & hierarchical 3D submodules
+    # =========================================================================
+    rom_banks = 1 if eff_rom_words <= 16 else (2 if eff_rom_words <= 32 else 4)
+    rom_unit = build_dense_binary_rom(padded_prog, 16, banks=rom_banks)
+    ram_unit = (
+        build_dense_binary_ram(ram_words, 8)
+        if ram_words <= 16
+        else build_dense_binary_ram_banked(ram_words, 8, banks=max(2, ram_words // 16))
+    )
+    rf_unit = build_dense_binary_regfile(8, 8, zero_reg=True)
+    ctrl_rom_unit = build_dense_binary_rom(CTRL_ROM_V3_WORDS, _CTRL_ROM_V3_WIDTH)
+    we_unit, br_unit = _build_ctrl_gate_macros()
+    alu_unit = build_dense_alu(8)
+    add_unit = build_dense_adder(8)
+    mux3_unit = build_dense_mux(3, 8)
+    mux4_unit = build_dense_mux(4, 8)
+    reg_unit = build_dense_binary_register(8, has_reset=True)
+    ir_unit = build_dense_binary_latch(16)
+    wd_unit = build_dense_binary_latch(8)
+
+    # Tall memories occupy successive slabs. Place the registers beside RAM and
+    # the arithmetic and writeback selectors over the register file.
+    ctrl_inst = _place_norm(m, ctrl_rom_unit, (0, 0, 0), "ctrl_rom")
+    rom_inst = _place_norm(m, rom_unit, (0, 0, 9), "rom")
+    rom_lo, rom_hi = rom_inst.bounds()
+    latch_x = rom_hi.x + 3
+    ir_inst = _place_norm(m, ir_unit, (latch_x, 2, rom_lo.z + 1), "ir_latch")
+    wd_inst = _place_norm(m, wd_unit, (latch_x, 22, rom_lo.z + 1), "rf_wd_latch")
+
+    z_s2 = rom_hi.z + 3
+    ram_inst = _place_norm(m, ram_unit, (0, 0, z_s2), "ram")
+    _, ram_hi = ram_inst.bounds()
+    reg_x = ram_hi.x + 4
+    pc_inst = _place_norm(m, reg_unit, (reg_x, 1, z_s2), "pc")
+    out_inst = _place_norm(m, reg_unit, (reg_x, 14, z_s2), "out_reg")
+    we_inst = _place_norm(m, we_unit, (reg_x + 1, 27, z_s2), "ctrl_we")
+
+    address_clearance = 2 if rom_banks > 1 or ram_words < 16 else 0
+    z_s3 = max(ram_hi.z + 3, z_s2 + 9) + address_clearance
+    rf_inst = _place_norm(m, rf_unit, (0, 0, z_s3), "rf")
+    _, rf_hi = rf_inst.bounds()
+    wb_inst = _place_norm(m, mux4_unit, (0, 24, z_s3), "wb_mux4")
+    npc_inst = _place_norm(m, mux4_unit, (0, 24, z_s3 + 11), "npc_mux4")
+    alub_inst = _place_norm(m, mux3_unit, (0, 35, z_s3), "alub_mux3")
+    br_inst = _place_norm(m, br_unit, (rf_hi.x + 1, 34, z_s3 + 8), "ctrl_br")
+
+    # Stagger the adders along Z and face the incrementer's input away
+    # from the nearby PC outputs to leave both buses a routing approach.
+    pc1_inst = _place_norm(m, add_unit, (rf_hi.x + 2, 1, z_s3 + 5), "pc1_add", rot_cw=3, mirror_z=True)
+    alu_lo, alu_hi = alu_unit.bounds()
+    alu_width = alu_hi.x - alu_lo.x + 1
+    branch_x = max(pc1_inst.bounds()[1].x + 1, alu_width + 2)
+    pcbr_inst = _place_norm(m, add_unit, (branch_x, 1, z_s3 + 21), "pcbr_add", rot_cw=1)
+    pc1_cin = pc1_inst.port("cin")
+    m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
+    m.allow_net_coupling("pc1_one", m._nets[pc1_cin.pos])
+
+    z_s4 = rf_hi.z + 3
+    alu_inst = _place_norm(m, alu_unit, (0, 0, z_s4), "alu")
+
+    _, cur_hi = m.bounds()
+    panel_x = cur_hi.x
+    clk_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, rom_lo.z + 1), Direction.WEST, "bp_clk")
+    rst_ext = _add_ext_repeater(m, Vec3(panel_x + 1, 0, z_s2 + 1), Direction.WEST, "bp_rst")
+
+    # Take the visual PC tap directly off the register. The E-facing
+    # repeater sends the same signal into the datapath without a display
+    # branch in the automatic routing tree.
+    pc_q: list[MacroPin] = []
+    pc_out_pins: list[MacroPin] = []
+    for i, q in enumerate(MacroPin.from_bus(pc_inst, "q", m)):
+        junction = q.pos.offset(Direction.SOUTH)
+        tap_net = f"pc_tap_{i}"
+        m.set_block(junction, Block.solid(), net=tap_net)
+        if q.cell_net:
+            m.allow_net_coupling(q.cell_net, tap_net)
+        data = _add_ext_repeater(m, junction.offset(Direction.EAST), Direction.EAST, f"pc_data_{i}")
+        m.allow_net_coupling(tap_net, f"pc_data_{i}")
+        pc_q.append(data)
+        pc_out_pins.append(MacroPin(junction, Direction.SOUTH, tap_net))
+    io_out_pins = MacroPin.from_bus(out_inst, "q", m)
+    halted_ext = _add_ext_repeater(m, Vec3(panel_x, 40, z_s2 - 2), Direction.SOUTH, "ext_halted")
+
+    # Lock the instruction and writeback latches before the storage clock
+    # reaches its rising edge, even when interconnect paths have unequal delay.
+    commit_z = z_s2 + 4
+    for z in range(commit_z, commit_z + 4):
+        m.set_block((panel_x, -1, z), Block.solid())
+        m.set_block((panel_x, 0, z), Block.repeater(Direction.SOUTH, delay=4), net="commit_clk")
+    commit_in = MacroPin(Vec3(panel_x, 0, commit_z), Direction.SOUTH, "commit_clk")
+    commit_out = MacroPin(Vec3(panel_x, 0, commit_z + 3), Direction.SOUTH, "commit_clk")
+
+    # =========================================================================
+    # 4. Complete inter-macro logical netlist
+    # =========================================================================
+    pc_d = MacroPin.from_bus(pc_inst, "d", m)
+    out_d = MacroPin.from_bus(out_inst, "d", m)
+    rom_addr = MacroPin.from_bus(rom_inst, "addr", m)
+    rom_data = MacroPin.from_bus(rom_inst, "data", m)
+    ir_d = MacroPin.from_bus(ir_inst, "d", m)
+    ir_q = MacroPin.from_bus(ir_inst, "q", m)
+    wd_d = MacroPin.from_bus(wd_inst, "d", m)
+    wd_q = MacroPin.from_bus(wd_inst, "q", m)
+    rf_r1 = MacroPin.from_bus(rf_inst, "raddr1", m)
+    rf_r2 = MacroPin.from_bus(rf_inst, "raddr2", m)
+    rf_wa = MacroPin.from_bus(rf_inst, "waddr", m)
+    rf_wd = MacroPin.from_bus(rf_inst, "wdata", m)
+    rf_rd1 = MacroPin.from_bus(rf_inst, "rdata1", m)
+    rf_rd2 = MacroPin.from_bus(rf_inst, "rdata2", m)
+    ram_addr = MacroPin.from_bus(ram_inst, "addr", m)
+    ram_wd = MacroPin.from_bus(ram_inst, "wdata", m)
+    ram_rd = MacroPin.from_bus(ram_inst, "rdata", m)
+    pc1_a = MacroPin.from_bus(pc1_inst, "a", m)
+    pc1_s = MacroPin.from_bus(pc1_inst, "sum", m)
+    pcbr_a = MacroPin.from_bus(pcbr_inst, "a", m)
+    pcbr_b = MacroPin.from_bus(pcbr_inst, "b", m)
+    pcbr_s = MacroPin.from_bus(pcbr_inst, "sum", m)
+    alub_a = MacroPin.from_bus(alub_inst, "a", m)
+    alub_b = MacroPin.from_bus(alub_inst, "b", m)
+    alub_c = MacroPin.from_bus(alub_inst, "c", m)
+    alub_y = MacroPin.from_bus(alub_inst, "y", m)
+    alub_sel = MacroPin.from_bus(alub_inst, "sel", m)
+    npc_a = MacroPin.from_bus(npc_inst, "a", m)
+    npc_b = MacroPin.from_bus(npc_inst, "b", m)
+    npc_c = MacroPin.from_bus(npc_inst, "c", m)
+    npc_d = MacroPin.from_bus(npc_inst, "d", m)
+    npc_y = MacroPin.from_bus(npc_inst, "y", m)
+    npc_sel = MacroPin.from_bus(npc_inst, "sel", m)
+    wb_a = MacroPin.from_bus(wb_inst, "a", m)
+    wb_b = MacroPin.from_bus(wb_inst, "b", m)
+    wb_c = MacroPin.from_bus(wb_inst, "c", m)
+    wb_d = MacroPin.from_bus(wb_inst, "d", m)
+    wb_y = MacroPin.from_bus(wb_inst, "y", m)
+    wb_sel = MacroPin.from_bus(wb_inst, "sel", m)
+    alu_a = MacroPin.from_bus(alu_inst, "a", m)
+    alu_b = MacroPin.from_bus(alu_inst, "b", m)
+    alu_op_in = MacroPin.from_bus(alu_inst, "op", m)
+    alu_res = MacroPin.from_bus(alu_inst, "result", m)
+    ctrl_opc = MacroPin.from_bus(ctrl_inst, "addr", m)
+    ctrl_d = MacroPin.from_bus(ctrl_inst, "data", m)
+    ctrl_fn = MacroPin.from_bus(we_inst, "func", m)
+
+    nets: list[MacroNet] = []
+
+    # Global clock and reset trees
+    nets.append(
+        MacroNet(
+            "clk",
+            clk_ext,
+            [
+                MacroPin.from_port(ir_inst, "lock", m),
+                MacroPin.from_port(wd_inst, "lock", m),
+                commit_in,
+            ],
+        )
+    )
+    nets.append(
+        MacroNet(
+            "commit_clk",
+            commit_out,
+            [
+                MacroPin.from_port(pc_inst, "clk", m),
+                MacroPin.from_port(out_inst, "clk", m),
+                MacroPin.from_port(rf_inst, "clk", m),
+                MacroPin.from_port(ram_inst, "clk", m),
+            ],
+        )
+    )
+    nets.append(
+        MacroNet(
+            "rst",
+            rst_ext,
+            [
+                MacroPin.from_port(pc_inst, "rst", m),
+                MacroPin.from_port(out_inst, "rst", m),
+                MacroPin.from_port(we_inst, "rst", m),
+            ],
+        )
+    )
+
+    # PC -> pc1_add.a, pcbr_add.b, rom.addr
+    for i in range(8):
+        sinks = [pc1_a[i], pcbr_b[i]]
+        if i < rom_ab:
+            sinks.append(rom_addr[i])
+        nets.append(MacroNet(f"pc_{i}", pc_q[i], sinks))
+
+    # ROM -> ir_latch
+    for i in range(16):
+        nets.append(MacroNet(f"rom_{i}", rom_data[i], [ir_d[i]]))
+
+    # ir_latch.q[0..15] direct fanout (fields + imm8 + sign-extended imm_i + sign-extended imm_s)
+    for i in range(16):
+        sinks: list[MacroPin] = []
+        if i < 3:
+            sinks.extend((ctrl_fn[i], alub_c[i], pcbr_a[i]))
+        if 3 <= i <= 5:
+            sinks.append(rf_r2[i - 3])
+        if 6 <= i <= 8:
+            sinks.append(rf_r1[i - 6])
+        if 9 <= i <= 11:
+            sinks.extend((rf_wa[i - 9], alub_c[i - 6], pcbr_a[i - 6]))
+        if i == 11:
+            sinks.extend((alub_c[6], alub_c[7], pcbr_a[6], pcbr_a[7]))
+        if i < 6:
+            sinks.append(alub_b[i])
+        if i == 5:
+            sinks.extend((alub_b[6], alub_b[7]))
+        if i < 8:
+            sinks.extend((wb_c[i], npc_c[i]))
+        if 12 <= i <= 15:
+            sinks.append(ctrl_opc[i - 12])
+        nets.append(MacroNet(f"inst_{i}", ir_q[i], sinks))
+
+    # Datapath 8-bit buses
+    for i in range(8):
+        nets.append(MacroNet(f"rd1_{i}", rf_rd1[i], [alu_a[i], out_d[i]]))
+        nets.append(MacroNet(f"rd2_{i}", rf_rd2[i], [alub_a[i], ram_wd[i]]))
+        nets.append(MacroNet(f"alub_{i}", alub_y[i], [alu_b[i]]))
+        res_sinks = [wb_a[i], npc_d[i]]
+        if i < ram_ab:
+            res_sinks.append(ram_addr[i])
+        if i == 0:
+            res_sinks.append(MacroPin.from_port(br_inst, "ar0", m))
+        nets.append(MacroNet(f"alu_{i}", alu_res[i], res_sinks))
+        nets.append(MacroNet(f"ram_{i}", ram_rd[i], [wb_b[i]]))
+        nets.append(MacroNet(f"pc1_{i}", pc1_s[i], [npc_a[i], wb_d[i]]))
+        nets.append(MacroNet(f"pcbr_{i}", pcbr_s[i], [npc_b[i]]))
+        nets.append(MacroNet(f"npc_{i}", npc_y[i], [pc_d[i]]))
+        nets.append(MacroNet(f"wb_{i}", wb_y[i], [wd_d[i]]))
+        nets.append(MacroNet(f"rfwd_{i}", wd_q[i], [rf_wd[i]]))
+
+    # Control ROM -> gating cubes + direct control outputs
+    nets.extend(
+        [
+            MacroNet("c_raw_rf", ctrl_d[_B_RAW_RF], [MacroPin.from_port(we_inst, "raw_rf", m)]),
+            MacroNet("c_raw_ram", ctrl_d[_B_RAW_RAM], [MacroPin.from_port(we_inst, "raw_ram", m)]),
+            MacroNet("c_raw_out", ctrl_d[_B_RAW_OUT], [MacroPin.from_port(we_inst, "raw_out", m)]),
+            MacroNet("c_is_alu", ctrl_d[_B_IS_ALU], [MacroPin.from_port(we_inst, "is_alu", m)]),
+            MacroNet("c_op0f", ctrl_d[_B_OP0_FORCE], [MacroPin.from_port(we_inst, "op0f", m)]),
+            MacroNet("c_op1f", ctrl_d[_B_OP1_FORCE], [MacroPin.from_port(we_inst, "op1f", m)]),
+            MacroNet("c_beq", ctrl_d[_B_IS_BEQ], [MacroPin.from_port(br_inst, "beq", m)]),
+            MacroNet("c_bne", ctrl_d[_B_IS_BNE], [MacroPin.from_port(br_inst, "bne", m)]),
+            MacroNet("c_bltu", ctrl_d[_B_IS_BLT_U], [MacroPin.from_port(br_inst, "bltu", m)]),
+            MacroNet("c_bge", ctrl_d[_B_IS_BGE], [MacroPin.from_port(br_inst, "bge", m)]),
+            MacroNet("c_jalr", ctrl_d[_B_IS_JALR], [MacroPin.from_port(br_inst, "jalr", m)]),
+            MacroNet("alu_zero", MacroPin.from_port(alu_inst, "zero", m), [MacroPin.from_port(br_inst, "az", m)]),
+            MacroNet("rf_we", MacroPin.from_port(we_inst, "rf_we", m), [MacroPin.from_port(rf_inst, "we", m)]),
+            MacroNet("ram_we", MacroPin.from_port(we_inst, "ram_we", m), [MacroPin.from_port(ram_inst, "we", m)]),
+            MacroNet("out_we", MacroPin.from_port(we_inst, "out_we", m), [MacroPin.from_port(out_inst, "we", m)]),
+            MacroNet("pc_we", ctrl_d[_B_PC_WE], [MacroPin.from_port(pc_inst, "we", m)]),
+            MacroNet("halted", ctrl_d[_B_HALTED], [halted_ext]),
+            MacroNet("alub_s0", ctrl_d[_B_ALUB_SEL0], [alub_sel[0]]),
+            MacroNet("alub_s1", ctrl_d[_B_ALUB_SEL1], [alub_sel[1]]),
+            MacroNet("wb_s0", ctrl_d[_B_WB_SEL0], [wb_sel[0]]),
+            MacroNet("wb_s1", ctrl_d[_B_WB_SEL1], [wb_sel[1]]),
+            MacroNet("npc_s0", MacroPin.from_port(br_inst, "npc0", m), [npc_sel[0]]),
+            MacroNet("npc_s1", ctrl_d[_B_NPC_SEL1], [npc_sel[1]]),
+            MacroNet("alu_op0", MacroPin.from_port(we_inst, "alu_op0", m), [alu_op_in[0]]),
+            MacroNet("alu_op1", MacroPin.from_port(we_inst, "alu_op1", m), [alu_op_in[1]]),
+            MacroNet("alu_op2", MacroPin.from_port(we_inst, "alu_op2", m), [alu_op_in[2]]),
+            MacroNet("alu_op3", ctrl_d[_B_ALU_OP3], [alu_op_in[3]]),
+        ]
+    )
+
+    # Reserve space for levers, display lamps, and the optional external clock.
+    reserved: set[Vec3] = set()
+    for pin in (clk_ext, rst_ext):
+        reserved.update(horizontal_lever_keepout(pin.pos, pin.signal_dir))
+    for pin in (*pc_out_pins, *io_out_pins, halted_ext):
+        for dist in (1, 2):
+            lamp_space = pin.pos.offset(pin.signal_dir, dist)
+            reserved.update((lamp_space, lamp_space.down()))
+
+    margins = [(2, 1, 1, 2), (3, 2, 2, 2), (4, 1, 2, 2)]
+    if eff_rom_words == 16 and ram_words == 16:
+        margins[:0] = [(0, 0, 0, 1), (1, 0, 0, 1)]
+    for mx, my, mz, bottom in margins:
+        # The router inserts pin buffers before searching. Retry from the
+        # same placement so a failed pass cannot leave those buffers behind.
+        trial = copy(m)
+        trial._blocks = m._blocks.copy()
+        trial._nets = m._nets.copy()
+        trial._owners = m._owners.copy()
+        trial._allowed_net_pairs = m._allowed_net_pairs.copy()
+        res = route_macros_3d(
+            trial,
+            nets,
+            margin_x=mx,
+            margin_y=my,
+            margin_z=mz,
+            margin_y_bottom=bottom,
+            max_iters=120,
+            max_expansions=200_000,
+            optimize_glass=True,
+            extra_reserved_air=reserved,
+        )
+        if res.success:
+            m = trial
+            break
+    if not res.success:
+        raise RuntimeError(f"build_cpu8_v3 3D macro routing failed: {res}")
+
+    m.add_port("clk", clk_ext.pos, PortDirection.INPUT, signal_dir=clk_ext.signal_dir)
+    m.add_port("rst", rst_ext.pos, PortDirection.INPUT, signal_dir=rst_ext.signal_dir)
+    m.add_bus("pc", [p.pos for p in pc_out_pins], PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    m.add_bus("io_out", [p.pos for p in io_out_pins], PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    m.add_port("halted", halted_ext.pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    m.to_world(validate=True, verify_crosstalk=True)
+
+    info = Cpu8LayoutInfo(
+        rom_words=eff_rom_words,
+        ram_words=ram_words,
+        rom_addr_bits=rom_ab,
+        ram_addr_bits=ram_ab,
+        pc_inst=pc_inst,
+        rom_inst=rom_inst,
+        ctrl_inst=ctrl_inst,
+        rf_inst=rf_inst,
+        alu_inst=alu_inst,
+        ram_inst=ram_inst,
+        out_inst=out_inst,
+    )
+    return m, info
+
+
+__all__ = ["build_cpu8_v3"]

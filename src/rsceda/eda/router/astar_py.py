@@ -438,6 +438,7 @@ def route_single_sink_py(
             cur_seg += 1
         elif nmd == MODE_SOLID and ny > prev_pos.y:
             cur_seg += 2
+            rn.inverted.update((Vec3(nx, ny - 3, nz), Vec3(nx, ny - 2, nz)))
         for ap, ablk, atag, is_diag in atoms:
             if ap in rn.blocks and rn.blocks[ap].kind is BlockType.SOLID and ablk.kind is BlockType.GLASS:
                 continue

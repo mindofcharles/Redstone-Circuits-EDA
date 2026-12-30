@@ -108,6 +108,7 @@ class RoutedNet:
     solid_supports: set[Vec3] = field(default_factory=set)
     no_solid_above: set[Vec3] = field(default_factory=set)
     block_seg: dict[Vec3, int] = field(default_factory=dict)
+    inverted: set[Vec3] = field(default_factory=set)
 
 
 @dataclass
