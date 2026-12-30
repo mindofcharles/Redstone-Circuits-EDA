@@ -21,6 +21,7 @@ dependencies = []
 
 
 [project.scripts]
+rsceda = "cli.commands:main"
 rsceda-export = "cli.export:main"
 
 

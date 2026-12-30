@@ -8,6 +8,8 @@ This guide describes how to assemble, simulate, cross-verify, and export custom 
 
 Each `step_cycle()` call drives one rising and falling clock edge on the three-dimensional Redstone processor and asserts that `pc`, `io_out`, and `halted` match `Cpu8ReferenceModel`.
 
+Both `build_cpu8()` and `Cpu8Runner` support `density="dense"` (default, `~31%` occupancy) and `density="spacious"` (wider inter-macro aisles for visual inspection), as well as `tech=DenseTech().with_overrides(...)` for swapping memory implementations.
+
 ```python
 from circuits.cpu8 import Cpu8Runner, assemble, build_cpu8
 from rsceda.export import export_world_to_anvil, wrap_module_for_minecraft
@@ -24,7 +26,7 @@ loop:
     HALT
 """
 
-runner = Cpu8Runner(asm_source, ram_words=8)
+runner = Cpu8Runner(asm_source, ram_words=8, density="dense")
 res = runner.run_until_halt(max_cycles=60, verify_against_ref=True)
 assert res.halted
 assert res.io_outputs == (55,)
@@ -32,7 +34,7 @@ print(f"Halted in {res.cycles} cycles ({res.total_game_ticks} gt), io_outputs={r
 
 # Export the same custom program burned into Instruction ROM.
 words = assemble(asm_source)
-cpu_mod, _ = build_cpu8(words, ram_words=8, layout="compact")
+cpu_mod, _ = build_cpu8(words, ram_words=8, density="dense")
 wrapped = wrap_module_for_minecraft(cpu_mod, attach_input_levers=True, attach_output_lamps=True)
 export_world_to_anvil(
     wrapped,
@@ -40,6 +42,13 @@ export_world_to_anvil(
     level_name="RSCEDA RedCore-8 Sum10",
     overwrite=True,
 )
+```
+
+You can also simulate or export a custom RedCore-8 assembly file directly from the command line:
+
+```bash
+./venv/bin/python -m cli run cpu8 --asm path/to/program.asm --words 16
+./venv/bin/python -m cli export cpu8 --asm path/to/program.asm --density spacious --out ./exports/RSCEDA_Custom8
 ```
 
 For autonomous self-clocked hardware without manual clock toggling, pass the assembly source to `build_clocked_cpu8(asm_source, half_period_rt=..., ram_words=8)`, which attaches an internal `ClockGenerator` controlled by `enable` and `rst`.
@@ -103,20 +112,16 @@ with tempfile.TemporaryDirectory() as td:
     print(f"RV32I halted in {res.cycles} cycles, uart={res.uart_bytes!r}")
 ```
 
-### Exporting a Custom C File or ELF Directly via CLI
+### Running or Exporting a Custom C File or ELF Directly via CLI
 
-Once a bare-metal C file is ready, `cli.export` compiles it and burns `.text` and `.rodata` directly into a Minecraft Java Edition `1.21.1` world save:
-
-```bash
-./venv/bin/python -m cli.export rv32i --c-file path/to/program.c --ram-words 32 --out ./exports/RSCEDA_CustomC
-```
-
-To load a precompiled ELF32 binary instead:
+Once a bare-metal C file or ELF32 binary is ready, the unified `rsceda` CLI simulates it or exports a Minecraft Java Edition `1.21.1` world save:
 
 ```bash
-./venv/bin/python -m cli.export rv32i --elf path/to/program.elf --ram-words 32 --out ./exports/RSCEDA_CustomELF
+./venv/bin/python -m cli run rv32i --c-file path/to/program.c --words 32
+./venv/bin/python -m cli export rv32i --c-file path/to/program.c --words 32 --out ./exports/RSCEDA_CustomC
+./venv/bin/python -m cli export rv32i --elf path/to/program.elf --words 32 --out ./exports/RSCEDA_CustomELF
 ```
 
-Pass `--ram-words` with a power-of-two depth matching the stack and data size required by the program (default `32` words, or `128` bytes).
+Pass `--words` (or `--ram-words`) with a power-of-two depth matching the stack and data size required by the program (default `32` words, or `128` bytes).
 
-Refer to [docs/rv32i_arch.md](../rv32i_arch.md) and [docs/minecraft_export.md](../minecraft_export.md) for memory-map details and additional export flags.
+Refer to [docs/rv32i_arch.md](../rv32i_arch.md) and [docs/minecraft_export.md](../minecraft_export.md) for memory-map details and additional CLI flags.

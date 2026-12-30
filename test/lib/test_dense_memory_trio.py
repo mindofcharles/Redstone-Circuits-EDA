@@ -12,7 +12,7 @@ from circuits.lib.arithmetic import (
     build_dense_alu,
     build_dense_alu_core,
 )
-from circuits.lib.dense_mux import build_dense_mux
+from circuits.lib.mux import build_dense_mux
 from circuits.lib.memory import (
     build_dense_binary_latch,
     build_dense_binary_ram_banked,

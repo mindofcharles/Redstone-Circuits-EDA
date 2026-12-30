@@ -8,7 +8,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from circuits.lib.arithmetic import build_alu
+from circuits.lib.legacy.arithmetic import build_alu
 from rsceda.export.anvil import (
     MC_DATA_VERSION,
     MC_VERSION_NAME,

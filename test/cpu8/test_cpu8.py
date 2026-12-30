@@ -15,6 +15,7 @@ from circuits.cpu8 import (
     decode_inst,
     disassemble,
 )
+from rsceda.hdl.abutment import measure_occupancy
 from rsceda.hdl.harness import CircuitHarness
 
 
@@ -245,13 +246,42 @@ class TestRedCore8Hardware(unittest.TestCase):
             BNE R3, R0, loop
             HALT
         """
-        runner = Cpu8Runner(src, ram_words=8, verify_crosstalk=False)
+        runner = Cpu8Runner(src, ram_words=16, verify_crosstalk=False)
+        occ = measure_occupancy(runner.module)
+        self.assertGreaterEqual(
+            occ.occupancy,
+            0.30,
+            f"Expected >= 30% occupancy for dense RedCore-8, got {occ.occupancy:.2%}",
+        )
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)
         self.assertEqual(
             res.io_outputs,
             (1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144),
         )
+
+    def test_spacious_density_profile_expands_volume_and_runs_cleanly(self) -> None:
+        """Verify density='spacious' increases inter-macro clearance while executing identically."""
+        src = """
+            LDI R1, 9
+            LDI R2, 4
+            ST  [R0 + 2], R1
+            LD  R3, [R0 + 2]
+            SUB R4, R3, R2
+            OUT R4
+            HALT
+        """
+        dense_r = Cpu8Runner(src, ram_words=8, density="dense", verify_crosstalk=True)
+        spacious_r = Cpu8Runner(src, ram_words=8, density="spacious", verify_crosstalk=True)
+        self.assertLess(
+            measure_occupancy(dense_r.module).volume,
+            measure_occupancy(spacious_r.module).volume,
+        )
+        for runner in (dense_r, spacious_r):
+            res = runner.run_until_halt(max_cycles=20, verify_against_ref=True)
+            self.assertTrue(res.halted)
+            self.assertEqual(res.io_outputs, (5,))
+            runner.harness.sim.close()
 
     def test_ram_indirect_pointer_array_sum(self) -> None:
         """Write [10, 20, 30, 40, 50] into RAM via pointer loop, then sum back via LD."""

@@ -2,7 +2,7 @@
 
 import unittest
 
-from circuits.lib.gates import (
+from circuits.lib.common.gates import (
     build_and_gate,
     build_buffer,
     build_nand_gate,
@@ -12,7 +12,7 @@ from circuits.lib.gates import (
     build_xnor_gate,
     build_xor_gate,
 )
-from circuits.lib.mux import (
+from circuits.lib.legacy.mux import (
     build_bus_mux,
     build_bus_mux2,
     build_decoder,
@@ -132,7 +132,7 @@ class TestBasicCircuits(unittest.TestCase):
         )
 
     def test_bus_mux3_and_bus_mux4(self) -> None:
-        from circuits.lib import build_bus_mux3, build_bus_mux4
+        from circuits.lib.legacy import build_bus_mux3, build_bus_mux4
 
         tb3 = CircuitHarness.for_module(build_bus_mux3(8), verify_crosstalk=True)
         tb3.verify_vectors(

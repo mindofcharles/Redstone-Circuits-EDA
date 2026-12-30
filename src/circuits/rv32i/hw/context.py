@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from circuits.lib.layout import LayoutConfig
+from circuits.lib.legacy.layout import LayoutConfig
 from rsceda.hdl.backplane import BackplaneRouter
 from rsceda.hdl.floorplan import (
     OverpassJogAllocator,

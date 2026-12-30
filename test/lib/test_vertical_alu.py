@@ -5,8 +5,8 @@ from __future__ import annotations
 import random
 import unittest
 
-from circuits.lib.arithmetic import (
-    AluOp,
+from circuits.lib.arithmetic import AluOp
+from circuits.lib.legacy.arithmetic import (
     build_alu,
     build_alu_control_pla,
     build_compact_3d_alu,

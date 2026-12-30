@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from circuits.lib.memory import build_ram, build_register, build_register_file, build_rom
+from circuits.lib.legacy.memory import build_ram, build_register, build_register_file, build_rom
 from circuits.rv32i.hw.context import Rv32iBuildCtx, _wire_register_ctrl
 from circuits.rv32i.hw.control import build_rv32i_control
 from circuits.rv32i.hw.mem_align import build_rv32i_load_align, build_rv32i_store_align

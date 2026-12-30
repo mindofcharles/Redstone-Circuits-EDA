@@ -24,11 +24,11 @@ The codebase has no third-party Python dependencies and compiles optional C17 sh
 `rsceda` covers four stages of Minecraft Redstone hardware construction:
 
 - Deterministic three-dimensional simulation of a static Minecraft Java Edition Redstone subset.
-- Hierarchical Hardware Description Language construction, static crosstalk verification, and multi-floor backplane routing.
-- Automated placement, three-dimensional routing, and dielectric support optimization from structural logic netlists.
-- Direct serialization of circuits and processors into Minecraft Java Edition `1.21.1` (`DataVersion 3955`) Anvil world saves.
+- Hierarchical Hardware Description Language construction, static crosstalk verification, multi-bank Z-tiling, and multi-floor backplane routing.
+- Automated three-dimensional EDA compilation spanning standard-cell synthesis (`CellFlowConfig`), hierarchical macro routing (`MacroFlowConfig`), automatic 3D macro packing (`place_macros_3d`), and coordinate-free mixed HDL (`Design`).
+- Direct serialization of circuits and processors into Minecraft Java Edition `1.21.1` (`DataVersion 3955`) Anvil world saves via a unified CLI (`rsceda list | info | run | export`).
 
-The repository also includes reusable digital circuit modules (`circuits.lib`), eleven standard cells (`circuits.stdcells`), an eight-bit processor (`circuits.cpu8`), and a thirty-two-bit RISC-V processor (`circuits.rv32i`).
+The repository also includes a contract-verified dense circuit library (`circuits.lib`, `DenseTech`), eleven standard cells (`circuits.stdcells`), an eight-bit processor (`circuits.cpu8`), and a thirty-two-bit RISC-V processor (`circuits.rv32i`).
 
 ## Design Principles
 
@@ -58,35 +58,26 @@ Three simulation implementations are maintained in parallel: a voxel-grid refere
 
 Unit tests check tick-by-tick state equality across all three engines on multi-layer circuits, oscillators, torch burnout cases, and randomized three-dimensional worlds.
 
-### Automated Three-Dimensional Standard-Cell Synthesis
+### Unified Three-Dimensional EDA Stack
 
-`rsceda.eda` compiles coordinate-free structural `Netlist` descriptions using eleven `GLASS`-shielded standard cells (`BUF`, `NOT`, `OR2`, `SUB`, `NOR2`, `AND2`, `NAND2`, `DFF`, `MUX2`, `XOR2`, and `HA`).
+`rsceda.eda` provides both standard-cell synthesis and hierarchical macro assembly on a single deterministic C17 PathFinder routing core (`src/rsceda/eda/native/` compiled to `build/native/_librsceda_eda_router.*`).
 
-Placement uses six-face Simulated Annealing (`rsceda.eda.placer`) and routing uses a Pareto-pruned three-dimensional A* search inside a PathFinder rip-up and reroute loop (`rsceda.eda.router`, accelerated by `src/rsceda/eda/native/` compiled to `build/native/_librsceda_eda_router.*`).
+- **Standard-Cell Flow (`compile_netlist_3d`, `CellFlowConfig`)**: Compiles coordinate-free structural `Netlist` descriptions using eleven `GLASS`-shielded standard cells (`BUF`, `NOT`, `OR2`, `SUB`, `NOR2`, `AND2`, `NAND2`, `DFF`, `MUX2`, `XOR2`, and `HA`), six-face Simulated Annealing placement, C17 Pareto-pruned 3D A* routing, and `GlassOptPass` support conversion (`0.0%` to `2.5%` glass, `38.8%` to `49.0%` solid occupancy on adders and decoders).
+- **Hierarchical Macro Flow and Mixed HDL (`run_macro_flow`, `place_macros_3d`, `Design`, `MacroFlowConfig`)**: Combines contract-verified `DenseTech` library macros (vertical-stack binary RAM, banked RAM, 2-comparator Hex RAM, ROM, register file, adder, ALU, mux) with custom synthesized logic clusters, automatic connectivity-guided 3D placement, deterministic cross-process routing (independent of `PYTHONHASHSEED`), and composable `PostOptPass` pipelines.
 
-Router state transitions encode flat dust, repeaters, diagonal glass climbs, solid descents, strongly powered solid bridges, weakly powered solid repeater drops, and `1 x 1` vertical torch elevators.
+### Configurable Processor Density and Technology Swaps
 
-After routing converges, `rsceda.eda.glass_opt` converts electrically redundant `GLASS` supports to `SOLID` blocks without altering local dust connectivity or adding cross-net coupling.
+`RedCore-8` (`circuits.cpu8`) is built on `DenseTech + MacroFlow` and exposes `density="dense"` (`45 x 47 x 82`, `54,404` blocks, `31.37%` occupancy on `16 x 16` Fibonacci) alongside `density="spacious"` (wider inter-macro aisles for in-game visual inspection) and `tech=DenseTech().with_overrides(...)` for drop-in memory swaps.
 
-On single-module benchmarks, synthesized modules reach `0.0%` to `2.5%` glass usage and `38.8%` to `49.0%` solid voxel occupancy on adders and decoders with zero dead-end wires.
+`RV32I` (`circuits.rv32i`) supports `density="dense"` and `density="spacious"` through its legacy `LayoutConfig` floorplan pending its Phase 5 migration to `DenseTech`.
 
-### Layout Profiles
-
-Scalable circuit builders and processors accept a `LayoutConfig` instance (`compact` by default, or `spacious`).
-
-`LayoutConfig.compact()` reduces bit-slice pitches, enables the unified three-dimensional Arithmetic Logic Unit core and folded barrel shifters, packs crossbar columns via Left-Edge scheduling, and stacks processor backplanes across multiple vertical floors.
-
-`LayoutConfig.spacious()` increases bit-slice and memory pitches, disables shifter folding and crossbar packing, flattens processor backplanes to a single floor, and uses a forty-five-degree staircase for the Arithmetic Logic Unit collector.
-
-### Sequential Timing and Instruction Latch Barrier
+### Sequential Timing and Latch Barriers
 
 Both `RedCore-8` and `RV32I` implement sequential storage using repeater-locked master-slave flip-flops rather than one-tick monostable edge generators.
 
-An active-high-lock repeater latch bank (`IR_latch`) placed after instruction Read-Only Memory locks when `clk == 1`, holding decoded instruction bits and write-enable signals constant during the clock high phase while `PC`, registers, Random-Access Memory, and memory-mapped outputs latch new values.
+Active-high-lock repeater latch banks (`ir_latch` and writeback latches) hold instruction and write-enable lines stable while `clk == 1` as `PC`, registers, Random-Access Memory, and output registers commit new values.
 
 ### Sparse Anvil World Export
-
-Bounding-box schematic formats serialize empty air voxels, which reaches hundreds of millions of entries for a thirty-two-bit processor with less than two percent block occupancy.
 
 `rsceda.export` writes Minecraft Java Edition `1.21.1` (`DataVersion 3955`) sparse Anvil `.mca` region files and `level.dat` using only the Python standard library, omitting empty chunks.
 
@@ -106,7 +97,7 @@ Source packages live under `src/` and follow a one-way import order (`cli` -> `c
 - The simulated subset excludes pistons, quasi-connectivity, zero-tick mechanics, and update-order-dependent behavior.
 - Core simulation, Hardware Description Language, synthesis, and Anvil export use only the Python standard library; optional C17 libraries compile into `build/native/`.
 - Python and C17 compiled backends are tested for tick-by-tick equivalence against the voxel reference evaluator.
-- Synthesized cores retain six-face boundary pins; external demonstration panels are applied as an optional wrapper.
+- PathFinder macro routing is deterministic across `PYTHONHASHSEED` values.
 - Package dependency direction (`cli` -> `circuits` -> `rsceda`) and processor layer separation (`runner` -> `hw` -> `sw`) are checked by automated tests.
 
 ## Subsystems
@@ -117,23 +108,21 @@ Source packages live under `src/` and follow a one-way import order (`cli` -> `c
 - **[Static Signal-Graph Compiler and C17 Tick Engine](docs/architecture.md)**: Single-pass spatial graph extraction and event-driven scheduling via a `16`-slot timing wheel and overflow binary heap in C17 (`src/rsceda/sim/native/`), with a matching Python backend.
 - **Equivalence Verification**: Tick-by-tick cross-checks between voxel reference evaluation, Python compiled simulation, and C17 simulation across deterministic and randomized worlds.
 
-### Hardware Description Language and Automated Three-Dimensional Synthesis
+### Hardware Description Language and Automated Three-Dimensional EDA
 
-- **[Blueprints, Crosstalk Verification, and Backplane Routing](docs/architecture.md)**: Hierarchical `Module` placement, ninety-degree rotation and reflection transforms, static net-isolation checking (`check_crosstalk`), shared macro floorplanning helpers, and multi-floor Left-Edge interval-packed `BackplaneRouter` buses.
-- **[Standard-Cell Library and Three-Dimensional Compiler](docs/eda_3d.md)**: Eleven `GLASS`-shielded standard cells (`src/circuits/stdcells/`), six-face Simulated Annealing placement, C17 PathFinder routing (`src/rsceda/eda/native/`), dead-end wire auditing, and glass-support minimization.
+- **[Blueprints, Crosstalk Verification, and Backplane Routing](docs/architecture.md)**: Hierarchical `Module` placement with `clone()`, ninety-degree rotation and reflection transforms, static net-isolation checking (`check_crosstalk`), terminal `io_keepout`, multi-bank Z-tiling (`tile_blades_z`), and multi-floor Left-Edge `BackplaneRouter` buses.
+- **[Standard-Cell Synthesis, Macro Flow, and Mixed HDL](docs/eda_3d.md)**: Eleven `GLASS`-shielded standard cells (`src/circuits/stdcells/`), `CellFlowConfig`, `MacroFlowConfig`, `place_macros_3d`, coordinate-free mixed `Design` HDL, C17 PathFinder routing (`src/rsceda/eda/native/`), and `GlassOptPass`.
 - **Single-Module Benchmarks**: Full adder `9 x 6 x 4` (`0.0%` glass, `41.7%` occupancy), three-to-eight decoder `10 x 10 x 10` (`1.4%` glass, `49.0%` occupancy), and eight-bit adder `19 x 12 x 14` (`1.2%` glass, `40.5%` occupancy).
 
 ### Digital Circuit Library and Processors
 
-- **[Digital Circuit Library](docs/circuit_library.md)**: Logic gates, multiplexers, decoders, crossbars, lateral-carry adders, ten-operation RISC-V Arithmetic Logic Units, folded barrel shifters, flip-flops, register files, Random-Access Memory, Read-Only Memory, and clock generators supporting `compact` and `spacious` profiles.
-- **[RedCore-8 (`circuits.cpu8`)](docs/cpu8_isa.md)**: Single-cycle eight-bit Harvard RISC processor with eight registers (`R0` hardwired to zero), sixteen-bit instructions, indirect Random-Access Memory addressing, `JAL`/`JALR` subroutine support, optional internal clock generation, and a two-pass assembler.
+- **[Digital Circuit Library](docs/circuit_library.md)**: Contract-checked `DenseTech` vertical-stack binary memory (`RAM` at `62.4%` occupancy, banked `RAM`, `ROM`, dual-read `RegFile`, `Latch`, `Register`), 2-comparator `Hex RAM`, dense `Adder`, 10-op `ALU`, `Mux`, and primitive gates.
+- **[RedCore-8 (`circuits.cpu8`)](docs/cpu8_isa.md)**: Unified single-cycle eight-bit Harvard RISC processor (`45 x 47 x 82`, `31.37%` occupancy in `dense` mode) with configurable `density="dense" | "spacious"`, `DenseTech` overrides, optional internal clock generation, and a two-pass assembler.
 - **[RV32I (`circuits.rv32i`)](docs/rv32i_arch.md)**: Single-cycle thirty-two-bit unprivileged RISC-V base integer processor with byte, halfword, and word memory access and a QEMU `virt`-compatible memory map (`0x80000000` `IROM`, `0x80008000` `DROM`, `0x80010000` `RAM`, `0x10000000` `UART`, `0x00100000` `FINISHER`) cross-checked against `clang`, `ld.lld`, and `qemu-system-riscv32`.
 
 ### Minecraft Export and Command-Line Interface
 
-- **[Minecraft Java Edition `1.21.1` Anvil Exporter](docs/minecraft_export.md)**: Sparse `.mca` region and `level.dat` writer supporting module concrete coloring, full-bright skylight, initial signal settling, and teleport landmark output.
-- **[External Demonstration Breakout Wrapper](docs/eda_3d.md)**: Wraps six-face synthesized cores with external West input lever panels and East output lamp panels; `--raw-io` exports the bare core.
-- **Command-Line Presets (`cli.export`)**: Exposes `alu4`, `alu8`, `eda_fa`, `eda_dec24`, `eda_dec38`, `eda_adder4`, `eda_adder8`, `eda_alu4`, `cpu8`, and `rv32i` via `python -m cli.export` or `python -m cli export`.
+- **[Minecraft Java Edition `1.21.1` Anvil Exporter and `rsceda` CLI](docs/minecraft_export.md)**: Sparse `.mca` region and `level.dat` writer plus the unified `rsceda` CLI (`list`, `info`, `run`, `export`) covering `cpu8`, `rv32i`, `ram`, `rom`, `regfile`, `alu`, `adder`, `mux`, and `synth`.
 
 ## System Architecture
 
@@ -142,27 +131,28 @@ The diagram below shows package dependencies across the command-line layer, circ
 ```mermaid
 flowchart TB
     subgraph CLI["Command-Line Layer (src/cli)"]
-        ExportCLI["cli.export / cli.__main__<br/>circuit and processor export presets"]
+        RscedaCLI["cli.commands / cli.targets / cli.export<br/>list, info, run, export across 9 targets"]
     end
 
     subgraph Circuits["Circuit and Processor Library (src/circuits)"]
         direction TB
         subgraph CPUs["Processors (hw / sw / runner)"]
-            CPU8["circuits.cpu8 (RedCore-8)<br/>8-bit ISA, assembler, 3D hardware"]
+            CPU8["circuits.cpu8 (RedCore-8)<br/>8-bit ISA, assembler, DenseTech + MacroFlow"]
             RV32I["circuits.rv32i (RISC-V RV32I)<br/>32-bit ISA, Clang/ELF/QEMU, 3D hardware"]
         end
         subgraph Blocks["Reusable Hardware Blocks"]
-            Lib["circuits.lib<br/>gates, mux, arithmetic, memory, layout"]
+            Lib["circuits.lib<br/>contracts, DenseTech, memory, arithmetic, mux, common"]
             StdCells["circuits.stdcells<br/>11 GLASS-shielded cells and netlists"]
         end
         CPU8 --> Lib
+        CPU8 --> StdCells
         RV32I --> Lib
     end
 
     subgraph Engine["Core Engine (src/rsceda)"]
         direction TB
-        HDL["rsceda.hdl<br/>Module, crosstalk, routing, BackplaneRouter, Harness"]
-        EDA["rsceda.eda<br/>3D placer, PathFinder router, C17 A*, glass optimizer"]
+        HDL["rsceda.hdl<br/>Module, crosstalk, keepout, abutment, BackplaneRouter, Harness"]
+        EDA["rsceda.eda<br/>Design HDL, CellFlow, MacroFlow, place_macros_3d, C17 PathFinder"]
         Sim["rsceda.sim<br/>voxel physics, static compiler, Python and C17 tick engines"]
         Export["rsceda.export<br/>NBT codec, Anvil .mca writer, demo breakout"]
         Native["rsceda.native_build -> build/native/<br/>on-demand C17 shared library builder"]
@@ -179,10 +169,11 @@ flowchart TB
         QEMU["Clang / LLD and qemu-system-riscv32<br/>bare-metal C cross-verification"]
     end
 
-    ExportCLI --> CPUs
-    ExportCLI --> Blocks
-    ExportCLI --> Export
+    RscedaCLI --> CPUs
+    RscedaCLI --> Blocks
+    RscedaCLI --> Export
     Lib --> HDL
+    Lib --> EDA
     StdCells --> EDA
     StdCells --> HDL
     Export --> MC
@@ -193,7 +184,7 @@ flowchart TB
     classDef blocks fill:#e8f5e9,stroke:#388e3c,stroke-width:1.5px;
     classDef engine fill:#fffde7,stroke:#f9a825,stroke-width:1.5px;
     classDef target fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1.5px;
-    class ExportCLI cli;
+    class RscedaCLI cli;
     class CPU8,RV32I cpu;
     class Lib,StdCells blocks;
     class HDL,EDA,Sim,Export,Native engine;
@@ -222,26 +213,32 @@ Run architecture and hygiene checks only:
 ./venv/bin/python -m unittest discover -s test -p test_architecture.py -v
 ```
 
-### World Export
+### Command-Line Toolkit
 
-Generate a Minecraft Java Edition `1.21.1` Anvil save directory and copy it into the Minecraft `saves/` directory:
+Inspect targets, simulate processors, or export Minecraft Java Edition `1.21.1` Anvil worlds via `./venv/bin/python -m cli` (or `rsceda` after editable installation):
 
 ```bash
-# Four-bit or eight-bit Arithmetic Logic Unit (pass --layout spacious for wide pitch)
-./venv/bin/python -m cli.export alu4 --out ./exports/RSCEDA_ALU4
-./venv/bin/python -m cli.export alu8 --out ./exports/RSCEDA_ALU8
+# List all targets and inspect geometry/ports
+./venv/bin/python -m cli list
+./venv/bin/python -m cli info ram --kind binary --words 16 --width 8
+./venv/bin/python -m cli info synth --target adder8
 
-# Synthesized three-dimensional EDA modules (pass --raw-io to omit external panels)
-./venv/bin/python -m cli.export eda_adder8 --out ./exports/RSCEDA_EDA_Adder8
-./venv/bin/python -m cli.export eda_alu4 --out ./exports/RSCEDA_EDA_ALU4
+# Simulate RedCore-8 or RV32I in the native C17 simulator
+./venv/bin/python -m cli run cpu8
+./venv/bin/python -m cli run cpu8 --density spacious --asm path/to/program.asm
+./venv/bin/python -m cli run rv32i --c-file path/to/program.c
 
-# Eight-bit RedCore-8 and thirty-two-bit RV32I processors
-./venv/bin/python -m cli.export cpu8 --ram-words 16 --out ./exports/RSCEDA_RedCore8
-./venv/bin/python -m cli.export rv32i --out ./exports/RSCEDA_RV32I
-./venv/bin/python -m cli.export rv32i --c-file path/to/program.c --out ./exports/RSCEDA_CustomC
+# Export dense memory, arithmetic, synthesized cores, and processors
+./venv/bin/python -m cli export ram --kind binary --words 16 --out ./exports/RSCEDA_RAM_Bin
+./venv/bin/python -m cli export ram --kind hex --words 16 --out ./exports/RSCEDA_RAM_Hex
+./venv/bin/python -m cli export alu --width 8 --out ./exports/RSCEDA_DenseALU8
+./venv/bin/python -m cli export synth --target alu4 --out ./exports/RSCEDA_EDA_ALU4
+./venv/bin/python -m cli export cpu8 --out ./exports/RSCEDA_RedCore8
+./venv/bin/python -m cli export cpu8 --density spacious --out ./exports/RSCEDA_RedCore8_Spacious
+./venv/bin/python -m cli export rv32i --out ./exports/RSCEDA_RV32I
 ```
 
-See [docs/minecraft_export.md](docs/minecraft_export.md) for all command-line flags and options, and [docs/user/README.md](docs/user/README.md) for step-by-step guides on building custom circuits and programs.
+See [docs/minecraft_export.md](docs/minecraft_export.md) for all subcommands and options, and [docs/user/README.md](docs/user/README.md) for step-by-step guides on building custom circuits and programs.
 
 ## Documentation
 
@@ -249,6 +246,7 @@ See [docs/minecraft_export.md](docs/minecraft_export.md) for all command-line fl
 
 - [docs/user/README.md](docs/user/README.md) — Workflow selection and entry points for custom designs.
 - [docs/user/quickstart_eda.md](docs/user/quickstart_eda.md) — Automated three-dimensional synthesis from a structural `Netlist` to a Minecraft world save.
+- [docs/user/mixed_hdl_design.md](docs/user/mixed_hdl_design.md) — Coordinate-free mixed HDL (`Design`) combining `DenseTech` library macros, custom standard-cell logic, and selectable algorithms.
 - [docs/user/hdl_and_verification.md](docs/user/hdl_and_verification.md) — Hierarchical `Module` construction, `CircuitHarness` verification, waveforms, custom `StdCell` definitions, and diagnostics.
 - [docs/user/custom_programs.md](docs/user/custom_programs.md) — Writing, verifying, and exporting custom assembly and bare-metal C programs for `RedCore-8` and `RV32I`.
 
@@ -256,12 +254,12 @@ See [docs/minecraft_export.md](docs/minecraft_export.md) for all command-line fl
 
 - [docs/architecture.md](docs/architecture.md) — Repository layering, static signal-graph compilation, C17 tick engine, and coordinate conventions.
 - [docs/redstone_spec.md](docs/redstone_spec.md) — Deterministic Minecraft Java Edition Redstone subset specification.
-- [docs/circuit_library.md](docs/circuit_library.md) — Digital circuit library modules, Arithmetic Logic Unit encoding, timing constraints, and `LayoutConfig` profiles.
-- [docs/eda_3d.md](docs/eda_3d.md) — Automated three-dimensional synthesis pipeline, standard cells, C17 PathFinder router, glass minimization, and benchmarks.
-- [docs/cpu8_isa.md](docs/cpu8_isa.md) — `RedCore-8` instruction set, assembler pseudo-instructions, and latch-barrier timing.
+- [docs/circuit_library.md](docs/circuit_library.md) — Contract-checked `DenseTech` library, vertical-stack binary and Hex memories, dense arithmetic, and `AluOp` encoding.
+- [docs/eda_3d.md](docs/eda_3d.md) — Standard-cell synthesis (`CellFlowConfig`), hierarchical macro flow (`MacroFlowConfig`), automatic 3D placement, mixed `Design` HDL, and C17 PathFinder router.
+- [docs/cpu8_isa.md](docs/cpu8_isa.md) — `RedCore-8` instruction set, assembler pseudo-instructions, configurable density, and layout benchmarks.
 - [docs/rv32i_arch.md](docs/rv32i_arch.md) — `RV32I` processor microarchitecture, memory map, and bare-metal C toolchain integration.
-- [docs/minecraft_export.md](docs/minecraft_export.md) — Minecraft Java Edition `1.21.1` Anvil `.mca` exporter and `cli.export` reference.
-- [docs/roadmap.md](docs/roadmap.md) — Planned compiler, synthesis, peripheral, operating-system, and microarchitecture items.
+- [docs/minecraft_export.md](docs/minecraft_export.md) — Minecraft Java Edition `1.21.1` Anvil `.mca` exporter and unified `rsceda` CLI reference.
+- [docs/roadmap.md](docs/roadmap.md) — Phase 5 dense `RV32I` migration, C17 graph compiler, logic synthesis, peripherals, and OS roadmap.
 
 ## 📄 License
 

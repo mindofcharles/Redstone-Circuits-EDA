@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from circuits.lib.gates import build_and_gate
-from circuits.lib.memory import build_rom
+from circuits.lib.common.gates import build_and_gate
+from circuits.lib.legacy.memory import build_rom
 from circuits.rv32i.hw.slice_mux import (
     SliceGate,
     SliceShift,

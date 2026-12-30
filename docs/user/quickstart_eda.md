@@ -28,11 +28,11 @@ For multi-output cells (`HA`) or cells whose output pin is not named `out` (`DFF
 
 The following script builds a two-bit unsigned comparator with inputs `a[0..1]` and `b[0..1]` and outputs `eq` (`a == b`) and `gt` (`a > b`).
 
-It verifies the logical netlist with `Netlist.evaluate()`, compiles the netlist into a three-dimensional Redstone `Module` with `compile_netlist_3d()`, prints synthesis metrics, wraps the core with external demonstration panels, settles initial Redstone states, and writes a Minecraft `1.21.1` Anvil world save.
+It verifies the logical netlist with `Netlist.evaluate()`, compiles the netlist into a three-dimensional Redstone `Module` with `compile_netlist_3d()` and `CellFlowConfig.dense()`, prints synthesis metrics, wraps the core with external demonstration panels, settles initial Redstone states, and writes a Minecraft `1.21.1` Anvil world save.
 
 ```python
 from circuits.stdcells import build_default_stdcell_library
-from rsceda.eda import Netlist, compile_netlist_3d
+from rsceda.eda import CellFlowConfig, Netlist, compile_netlist_3d
 from rsceda.export import export_world_to_anvil, wrap_module_for_demo
 from rsceda.sim import Simulator
 
@@ -67,8 +67,7 @@ for vec in vectors:
 res = compile_netlist_3d(
     nl,
     lib,
-    tighten=True,
-    optimize_glass=True,
+    config=CellFlowConfig.dense(),
     verify_vectors=vectors,
 )
 st = res.stats
@@ -106,21 +105,22 @@ print(f"Exported {stats.blocks_exported} blocks to {stats.output_dir.resolve()}"
 
 - Use `wrap_module_for_demo(res.module)` when inspecting the circuit manually in Minecraft; the core remains unmodified inside an outer routing shell that brings inputs to an ordered West lever panel and outputs to an ordered East lamp panel.
 - Use `wrap_module_for_minecraft(res.module)` to attach levers and lamps directly to the six-face core boundary without external breakout routing.
-- Use `res.module` directly as a sub-module inside a larger `rsceda.hdl.Module` via `parent.place(res.module, at=...)` when composing hierarchical hardware.
+- Use `res.module` directly inside a higher-level `Design` (`d.add_macro(...)`) or `Module` (`parent.place(res.module, at=...)`) when composing hierarchical hardware.
 
-## Key `compile_netlist_3d()` Options
+## Key `CellFlowConfig` and `compile_netlist_3d()` Options
 
-The synthesis compiler exposes parameters to balance compilation runtime, bounding volume, and pin placement.
+The synthesis compiler exposes structured configuration presets (`CellFlowConfig.dense()`, `CellFlowConfig.fast()`) as well as direct keyword overrides.
 
+- `config`: Optional `CellFlowConfig` controlling `PlaceConfig` (`io_layout`, `sa_steps`, `seed`), `RouteConfig` (`max_iters`, `max_expansions`), `tighten`, `tighten_rounds`, `optimize_glass`, and custom `post_passes`.
 - `io_layout`: Selects boundary pin assignment strategy (`"free_6face"` by default; `"3d_grid"` or `"planar"` restrict pins to West inputs and East outputs).
 - `slice_idx` (on `Netlist.add_cell` / `Netlist.gate`): Optional integer hint grouping cells belonging to the same bit slice so Simulated Annealing initializes them near each other.
 - `tighten`: When `True`, runs greedy axis-shrinking rounds (`tighten_rounds`, default `3`) after the first valid routing converges.
-- `optimize_glass`: When `True` (default), replaces electrically redundant `GLASS` blocks with conductive `SOLID` blocks without modifying signal graphs or crosstalk properties.
+- `optimize_glass`: When `True` (default), replaces electrically redundant `GLASS` blocks with conductive `SOLID` blocks via `GlassOptPass` without modifying signal graphs or crosstalk properties.
 - `box`: Optional `(width, height, depth)` tuple overriding the initial bounding-box estimate from `estimate_compact_box()`.
 - `verify_vectors`: List of input dictionaries (`[{"a": 1, "b": 2}, ...]`) evaluated against `Netlist.evaluate()` inside the C17 `CircuitHarness` after materialization.
 
-## Scope Limits
+## Scaling Beyond Single Modules
 
-The automated three-dimensional synthesis flow targets individual modules containing up to roughly forty standard cells and sixty to eighty nets.
+The automated standard-cell synthesis flow targets individual modules containing up to roughly forty standard cells and sixty to eighty nets.
 
-For wider datapaths, memories, or processors, combine modules hierarchically using the Hardware Description Language guide in [hdl_and_verification.md](hdl_and_verification.md).
+To combine dense memories, arithmetic units, and custom control logic without manual coordinates, continue with [Mixed Macro and Logic HDL Design](mixed_hdl_design.md); for voxel-level manual layouts, see [HDL Construction, Verification, and Custom Cells](hdl_and_verification.md).

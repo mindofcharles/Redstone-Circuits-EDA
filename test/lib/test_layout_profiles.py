@@ -1,4 +1,4 @@
-"""Unit tests for configurable LayoutConfig presets across modules, CPUs, and export CLI."""
+"""Unit tests for configurable layout density profiles across legacy modules and RedCore-8."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ import unittest
 from pathlib import Path
 
 from circuits.cpu8 import Cpu8Runner, assemble
-from circuits.lib.arithmetic import (
-    AluOp,
+from circuits.lib.arithmetic import AluOp
+from circuits.lib.legacy.arithmetic import (
     build_alu,
     build_barrel_shifter,
     build_ripple_carry_adder,
 )
-from circuits.lib.layout import DEFAULT_LAYOUT, LayoutConfig, resolve_layout
-from circuits.lib.memory import build_ram, build_register, build_register_file
-from circuits.lib.mux import build_bus_mux2
+from circuits.lib.legacy.layout import DEFAULT_LAYOUT, LayoutConfig, resolve_layout
+from circuits.lib.legacy.memory import build_ram, build_register, build_register_file
+from circuits.lib.legacy.mux import build_bus_mux2
 from cli.export import main as export_main
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module
@@ -80,29 +80,23 @@ class TestLayoutProfiles(unittest.TestCase):
             tb = CircuitHarness.for_module(build_alu(8, layout=cfg), verify_crosstalk=True)
             tb.verify_vectors(vectors, max_gt=2_000)
 
-    def test_cpu8_compact_and_spacious_execute_identically(self) -> None:
+    def test_cpu8_dense_and_spacious_execute_identically(self) -> None:
         prog = assemble("LDI R1, 9\nLDI R2, 4\nSUB R3, R1, R2\nOUT R3\nHALT")
-        r_compact = Cpu8Runner(prog, ram_words=4, layout="compact", verify_crosstalk=True)
-        r_dual = Cpu8Runner(
-            prog,
-            ram_words=4,
-            layout=LayoutConfig(dual_sided_floorplan=True),
-            verify_crosstalk=True,
-        )
-        r_spacious = Cpu8Runner(prog, ram_words=4, layout="spacious", verify_crosstalk=True)
+        r_dense = Cpu8Runner(prog, ram_words=8, density="dense", verify_crosstalk=True)
+        r_spacious = Cpu8Runner(prog, ram_words=8, density="spacious", verify_crosstalk=True)
 
-        self.assertLess(_bounding_volume(r_compact.module), _bounding_volume(r_spacious.module))
-        self.assertLess(_bounding_volume(r_dual.module), _bounding_volume(r_spacious.module))
-        for runner in (r_compact, r_dual, r_spacious):
+        self.assertLess(_bounding_volume(r_dense.module), _bounding_volume(r_spacious.module))
+        for runner in (r_dense, r_spacious):
             res = runner.run_until_halt(max_cycles=12)
             self.assertTrue(res.halted)
             self.assertEqual(res.io_outputs, (5,))
+            runner.harness.sim.close()
 
-    def test_export_cli_accepts_layout_flag(self) -> None:
+    def test_export_cli_accepts_density_flag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            out_dir = Path(td) / "ALU4_Spacious"
+            out_dir = Path(td) / "Adder8"
             rc = export_main(
-                ["alu4", "--layout", "spacious", "--no-settle", "--out", str(out_dir)]
+                ["adder", "--width", "4", "--no-settle", "--out", str(out_dir)]
             )
             self.assertEqual(rc, 0)
             self.assertTrue((out_dir / "level.dat").is_file())

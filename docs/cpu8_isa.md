@@ -1,8 +1,8 @@
 # RedCore-8 Instruction Set and Microarchitecture Specification
 
-This document specifies the instruction set architecture, binary encoding, datapath organization, and timing behavior of `RedCore-8`, an eight-bit processor implemented in three-dimensional Minecraft Redstone.
+This document specifies the instruction set architecture, binary encoding, datapath organization, timing behavior, and layout benchmarks of `RedCore-8`, an eight-bit processor implemented in three-dimensional Minecraft Redstone (`circuits.cpu8`).
 
-`RedCore-8` uses a single-cycle Harvard RISC microarchitecture with register conventions, bitfield layouts, and arithmetic encoding aligned with single-cycle thirty-two-bit `RV32I`.
+`RedCore-8` uses a single-cycle Harvard RISC microarchitecture assembled from `DenseTech` vertical-stack binary macros and 3D-synthesized control gates routed by `rsceda.eda.run_macro_flow`.
 
 ## Architectural State
 
@@ -65,29 +65,31 @@ The two-pass assembler in `circuits.cpu8.sw.asm` (re-exported from `circuits.cpu
 - `BGT rs1, rs2, label` expands to `BLT rs2, rs1, label`.
 - `BLE rs1, rs2, label` expands to `BGE rs2, rs1, label`.
 
-## Single-Cycle Timing and Instruction Latch Barrier
+## Configurable Density, Technology, and Timing
+
+`build_cpu8()` and `Cpu8Runner` expose three orthogonal configuration hooks:
+
+- `density="dense" | "spacious"`: `"dense"` (default, `31.37%` occupancy on `16 x 16` Fibonacci) packs subsystems into tight vertical slabs; `"spacious"` widens inter-macro corridors and routing margins for visual inspection in Minecraft.
+- `tech=DenseTech(...)`: Allows replacing individual subsystems (for example, swapping single-bank RAM for banked RAM via `DenseTech().with_overrides(ram=...)`) while dynamically recomputing neighboring positions from placed module bounds.
+- `flow=MacroFlowConfig(...)`: Overrides PathFinder margin schedules, iteration budgets, or post-routing passes.
 
 All storage arrays (`Register`, `RegisterFile`, and `RAM`) use rising-edge master-slave flip-flops with clock gating (`word_clk = clk AND we AND select`).
 
-To prevent write-path glitches in a single-cycle datapath without extra pipeline stages, a sixteen-bit active-high-lock repeater latch bank (`IR_latch`) is placed after the `ROM` output and locks whenever `clk == 1`.
+To guarantee glitch-free single-cycle execution across irregular 3D wire delays, the external `clk` locks both the sixteen-bit instruction latch (`ir_latch`) and the eight-bit register writeback latch (`rf_wd_latch`) before a delayed `commit_clk` line reaches `PC`, `RegisterFile`, `RAM`, and `OUT`.
 
-- During the clock low phase (`clk == 0`), `IR_latch` is transparent and combinational signals propagate from `ROM` through decode, register read, ALU, RAM read, writeback selection, and next-PC selection until every flip-flop data input stabilizes.
-- On the clock rising edge (`clk: 0 -> 1`), `IR_latch` locks within two Redstone ticks, before the updated `PC` value traverses `ROM`, holding the decoded instruction, destination address, and write-enable lines stable for the entire high phase while `PC`, `RegisterFile`, `RAM`, and `OUT` commit their updates.
-- On the clock falling edge (`clk: 1 -> 0`), clock-gated write clocks drop immediately before `IR_latch` reopens to fetch the next instruction.
-- Asserting synchronous reset (`rst == 1`) on a rising clock edge resets `PC` and `OUT` to `0x00` and suppresses `rf_we` and `ram_we` so reset never corrupts registers or data memory, even when recovering from `HALT`.
-
-In v3, the external clock closes the instruction and writeback data latches before a delayed storage clock reaches the program counter, register file, RAM, and output register.
+Asserting synchronous reset (`rst == 1`) on a rising clock edge resets `PC` and `OUT` to `0x00` and suppresses `rf_we` and `ram_we` so reset never corrupts registers or data memory, even when recovering from `HALT`.
 
 ## Physical Layout Benchmark
 
-All three versions were built with the export preset's Fibonacci program, 16 instruction words, 16 data words, and their default layouts.
-The v3 route was measured with `PYTHONHASHSEED=0`.
-Each table entry gives **bounding-box volume / placed blocks / occupancy** before attaching demonstration levers and lamps.
-The whole-processor measurements include the interconnect.
-Subsystem rows count the blocks owned by each instantiated component.
-The v3 control volume encloses the separated control ROM, write-enable logic, and branch logic.
+The table below compares the current unified `DenseTech + MacroFlow` architecture (`density="dense"`) against the two retired historical `RedCore-8` generations (`v1` planar backplane and `v2` bit-sliced four-deck Hex storage) on the Fibonacci program (`16` instruction words, `16` data words).
 
-| Subsystem | v1 | v2 | v3 |
+Routing is fully deterministic across `PYTHONHASHSEED` values.
+
+Each entry lists **bounding-box volume / placed blocks / occupancy** before attaching demonstration levers and lamps.
+
+The whole-processor row includes all inter-module wiring; subsystem rows count the blocks owned by each instantiated component.
+
+| Subsystem | Historical v1 | Historical v2 | Current (`density="dense"`) |
 | --- | ---: | ---: | ---: |
 | Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **173,430 / 54,404 / 31.37%** |
 | Program counter | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
@@ -98,5 +100,6 @@ The v3 control volume encloses the separated control ROM, write-enable logic, an
 | Data RAM | 216,384 / 24,252 / 11.21% | 43,264 / 7,855 / 18.16% | 8,120 / 5,068 / 62.41% |
 | Output register | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 
-The v3 processor measures **45 x 47 x 82** blocks along X, Y, and Z.
-The program contents and bank counts affect available routing space and can change the measurements.
+The default dense processor measures **45 x 47 x 82** blocks along X, Y, and Z (`77.3x` smaller bounding volume than historical v1).
+
+Program contents, bank counts, and `density="spacious"` change available routing space and resulting dimensions.

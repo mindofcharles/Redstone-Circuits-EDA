@@ -19,7 +19,7 @@ from circuits.lib.contracts import (
     RomSpec,
     assert_matches_contract,
 )
-from circuits.lib.dense_mux import build_dense_mux
+from circuits.lib.mux.dense_mux import build_dense_mux
 from circuits.lib.memory.dense_binary_latch import (
     build_dense_binary_latch,
     build_dense_binary_register,

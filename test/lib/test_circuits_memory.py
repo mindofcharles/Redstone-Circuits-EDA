@@ -2,8 +2,8 @@
 
 import unittest
 
-from circuits.lib.clock import build_clock_generator
-from circuits.lib.memory import (
+from circuits.lib.common import build_clock_generator
+from circuits.lib.legacy.memory import (
     build_d_flip_flop,
     build_d_latch,
     build_ram,

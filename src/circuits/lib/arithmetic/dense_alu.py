@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from circuits.lib.arithmetic.dense_adder import build_dense_alu_core
-from circuits.lib.dense_mux import build_dense_mux
+from circuits.lib.mux.dense_mux import build_dense_mux
 from circuits.stdcells.library import build_default_stdcell_library
 from rsceda.eda.compiler import compile_netlist_3d
 from rsceda.eda.config import MacroFlowConfig

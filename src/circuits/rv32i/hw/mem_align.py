@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from circuits.lib.memory import build_rom
+from circuits.lib.legacy.memory import build_rom
 from circuits.rv32i.hw.load_align import build_rv32i_load_align
 from circuits.rv32i.hw.slice_mux import (
     SliceGate,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from circuits.lib.memory import build_rom
+from circuits.lib.legacy.memory import build_rom
 from circuits.rv32i.hw.control_gating import wire_rv32i_control_gating
 from circuits.rv32i.hw.control_tables import (
     _build_bmask_rom_words,

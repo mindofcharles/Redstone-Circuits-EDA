@@ -1,6 +1,8 @@
 # HDL Construction, Verification, and Custom Cells
 
-This guide describes how to build three-dimensional Redstone circuits directly with `rsceda.hdl.Module`, reuse blocks from `circuits.lib`, verify designs with `CircuitHarness` and waveform tools, register custom standard cells, and diagnose validation failures.
+This guide describes how to build three-dimensional Redstone circuits directly with `rsceda.hdl.Module`, reuse blocks from `circuits.lib` and `DenseTech`, verify designs with `CircuitHarness` and waveform tools, register custom standard cells, and diagnose validation failures.
+
+For coordinate-free composition of dense library macros and custom logic, see [Mixed Macro and Logic HDL Design](mixed_hdl_design.md).
 
 ## Coordinate and Port Conventions
 
@@ -13,10 +15,10 @@ All `Module` objects use integer three-dimensional Minecraft coordinates (`+X` E
 
 ## Example: Composing a Hierarchical Module
 
-The example below composes a `build_xor_gate()` and a `build_and_gate()` from `circuits.lib.gates` into a half-adder module, routes inputs and outputs with `route_straight()`, validates physical placement and crosstalk, runs exhaustive verification, and prints a layer slice and waveform.
+The example below composes a `build_xor_gate()` and a `build_and_gate()` from `circuits.lib.common` into a half-adder module, routes inputs and outputs with `route_straight()`, validates physical placement and crosstalk, runs exhaustive verification, and prints a layer slice and waveform.
 
 ```python
-from circuits.lib.gates import build_and_gate, build_xor_gate
+from circuits.lib.common import build_and_gate, build_xor_gate
 from rsceda.hdl import (
     CircuitHarness,
     Module,
@@ -89,36 +91,38 @@ print(rec.render_ascii())
 print(render_layer_ascii(tb.sim, y=1))
 ```
 
-## Routing Helpers and Multi-Floor Backplanes
+## Routing Helpers, Macro Flow, and Multi-Floor Backplanes
 
-`rsceda.hdl` provides routing primitives suited to different circuit scales.
+`rsceda.hdl` and `rsceda.eda` provide routing primitives suited to different circuit scales.
 
 - `route_straight(mod, start, direction, length, ...)`: Places a straight line of `DUST` and `REPEATER` blocks on a `SOLID` or `GLASS` support strip, inserting repeaters at `repeater_interval` (default `12`) to prevent attenuation past `15` hops.
 - `route_manhattan(mod, start, end, ...)`: Connects two coordinates on the same `Y` plane with an orthogonal L-shaped path.
 - `route_bus(mod, starts, direction, length, ...)`: Routes parallel multi-bit wire tracks simultaneously.
 - `place_staircase(...)`, `place_glass_ladder(...)`, `place_torch_tower(...)`: Build vertical transitions between `Y` layers.
-- `BackplaneRouter`: Allocates multi-floor vertical torch-via tracks (`track_floors >= 1`, `col_clearance >= 2`) with Left-Edge interval packing (`route_packed()`) for interconnecting large datapath blocks such as register files, Arithmetic Logic Units, and memories.
+- `run_macro_flow(mod, nets, config=MacroFlowConfig.dense(), keepout=...)`: Automatically routes arbitrary three-dimensional inter-macro `MacroNet` topologies with C17 PathFinder, `io_keepout()` terminal preservation, and post-routing glass optimization.
+- `BackplaneRouter`: Allocates structured multi-floor vertical torch-via tracks (`track_floors >= 1`, `col_clearance >= 2`) with Left-Edge interval packing (`route_packed()`) for regular wide buses.
 
-## Reusing `circuits.lib` with `LayoutConfig`
+## Reusing `circuits.lib` with `DenseTech`
 
-Parameterized modules in `circuits.lib` (`build_bus_mux2`, `build_ripple_carry_adder`, `build_barrel_shifter`, `build_alu`, `build_register`, `build_register_file`, `build_ram`, `build_rom`, `build_crossbar`) accept a `layout` argument (`"compact"`, `"spacious"`, or a custom `LayoutConfig`).
+The active dense circuit library is accessed either directly from `circuits.lib` (`build_dense_alu`, `build_dense_adder`, `build_dense_mux`, `build_dense_binary_ram`, `build_dense_binary_rom`, `build_dense_binary_regfile`, `build_dense_hex_ram`) or through the contract-verified `DenseTech` factory.
 
 ```python
-from circuits.lib.arithmetic import AluOp, build_alu
-from circuits.lib.layout import LayoutConfig
+from circuits.lib.arithmetic import AluOp
+from circuits.lib.tech import DenseTech
 from rsceda.hdl import CircuitHarness
 
-# Build a four-bit ALU using compact (default) or spacious layout.
-alu_compact = build_alu(4, layout="compact")
-alu_spacious = build_alu(4, layout=LayoutConfig.spacious())
+tech = DenseTech()
+alu = tech.alu(8)
 
-tb = CircuitHarness.for_module(alu_compact, validate=True, verify_crosstalk=True)
-tb.write("a", 9)
-tb.write("b", 5)
+tb = CircuitHarness.for_module(alu, validate=True, verify_crosstalk=True)
+tb.write("a", 0x35)
+tb.write("b", 0x1B)
 tb.write("op", int(AluOp.ADD))
 tb.run_until_stable()
-assert tb.read("result") == 14
+assert tb.read("result") == 0x50
 ```
+
+Legacy `LayoutConfig`-based components retained temporarily for `RV32I` live under `circuits.lib.legacy`.
 
 ## Exporting an HDL Module to Minecraft
 
@@ -148,7 +152,7 @@ sim.close()
 
 ## Defining a Custom Standard Cell
 
-To extend `StdCellLibrary` for use with `compile_netlist_3d()`, build a `GLASS`-floored `Module` where every input enters through an isolating `REPEATER` facing into the cell body, wrap it in `StdCell`, register it in a `StdCellLibrary`, and run `verify_all()`.
+To extend `StdCellLibrary` for use with `compile_netlist_3d()` or `Design.gate()`, build a `GLASS`-floored `Module` where every input enters through an isolating `REPEATER` facing into the cell body, wrap it in `StdCell`, register it in a `StdCellLibrary`, and run `verify_all()`.
 
 ```python
 from circuits.stdcells import build_default_stdcell_library
@@ -196,5 +200,6 @@ lib.verify_all()
 | `PlacementError` | Unsupported `DUST`, `REPEATER`, `COMPARATOR`, `TORCH`, `LEVER`, or `BUTTON` (missing floor or host block, or torch attached to ceiling) | Add the required supporting block (`SOLID`, `TARGET`, or `GLASS` below floor components; conductive solid block adjacent to wall components). |
 | `CollisionError` | Two non-air blocks written to the same `(x, y, z)` coordinate without `allow_overwrite=True` or `allow_shared_solid=True` | Shift the conflicting placement or wire route; use `allow_shared_solid=True` only when two routes intentionally share a neutral floor solid block. |
 | `CrosstalkError` | Two differently named nets can couple via dust adjacency, strong/weak solid conduction, or repeater/comparator input | Increase spacing (at least `2` blocks between parallel dust lanes), substitute `GLASS` for vertical dielectric isolation, or call `allow_net_coupling()` if the junction is intentional. |
+| `ContractError` | A macro returned by `CircuitTech` or `with_overrides()` is missing required ports, buses, bit widths, or `signal_dir` metadata | Align the custom macro's port names, widths, and directions with the target `ModuleContract` in `circuits.lib.contracts`. |
 | `BurnoutWarning` / `SimulationError` | A `TORCH` toggled `8` or more times within `60 gt`, or `run_until_stable()` exceeded `max_gt` | Increase combinational delay or clock half-period, remove unintended feedback loops, or raise `max_gt` for long-latency circuits. |
-| `RuntimeError` in `compile_netlist_3d()` | Placement or PathFinder routing did not converge within `max_attempts` | Increase `max_attempts`, `max_route_iters`, or supply a larger initial `box=(w, h, d)`; check whether the netlist exceeds single-module routing scale. |
+| `RuntimeError` in `compile_netlist_3d()` / `run_macro_flow()` | Placement or PathFinder routing did not converge within the configured budget | Increase `margin_schedule`, `macro_gap`, `max_iters`, or `max_attempts`; verify no unreserved pin throat is blocked by an abutting macro. |

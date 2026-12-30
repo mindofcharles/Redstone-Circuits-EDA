@@ -79,7 +79,7 @@ class TestModuleContracts(unittest.TestCase):
 
 
 class TestDenseTechAndOverrides(unittest.TestCase):
-    """Verify DenseTech auto-banking, override immutability, and CPU8 v3 drop-in swaps."""
+    """Verify DenseTech auto-banking, override immutability, and CPU8 drop-in swaps."""
 
     def test_dense_tech_auto_banking_and_override_guards(self) -> None:
         t16 = DenseTech(ram_bank_words=16)
@@ -111,8 +111,8 @@ class TestDenseTechAndOverrides(unittest.TestCase):
         with self.assertRaises(ContractError):
             t_bad.ram(16, 8)
 
-    def test_cpu8_v3_with_banked_ram_override_runs_memory_program(self) -> None:
-        # Swap RedCore-8 v3's 16x8 single-bank RAM (29x40x7) for a 2-bank Z-tiled
+    def test_cpu8_with_banked_ram_override_runs_memory_program(self) -> None:
+        # Swap RedCore-8's 16x8 single-bank RAM (29x40x7) for a 2-bank Z-tiled
         # RAM (29x28x22) purely through DenseTech.with_overrides() + relative bounds.
         ram_calls: list[tuple[int, int]] = []
 
@@ -144,7 +144,6 @@ class TestDenseTechAndOverrides(unittest.TestCase):
             program,
             ram_words=16,
             rom_words=16,
-            version="v3",
             tech=tech,
             flow=flow,
             verify_crosstalk=True,

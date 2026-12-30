@@ -246,8 +246,10 @@ class TestAutomated3DSynthesis(unittest.TestCase):
             demo_dir = Path(td) / "eda_fa_demo"
             raw_dir = Path(td) / "eda_fa_raw"
             with contextlib.redirect_stdout(io.StringIO()):
-                rc_demo = export_main(["eda_fa", "--out", str(demo_dir)])
-                rc_raw = export_main(["eda_fa", "--raw-io", "--out", str(raw_dir)])
+                rc_demo = export_main(["synth", "--target", "fa", "--out", str(demo_dir)])
+                rc_raw = export_main(
+                    ["synth", "--target", "fa", "--raw-io", "--out", str(raw_dir)]
+                )
             self.assertEqual(rc_demo, 0)
             self.assertEqual(rc_raw, 0)
             self.assertTrue((demo_dir / "level.dat").is_file())

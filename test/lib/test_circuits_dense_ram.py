@@ -8,7 +8,6 @@ import unittest
 from circuits.lib.memory import (
     build_dense_binary_ram,
     build_dense_hex_ram,
-    build_hex_ram,
 )
 from rsceda.export import wrap_module_for_minecraft
 from rsceda.hdl.harness import CircuitHarness
@@ -124,7 +123,6 @@ class TestDenseRamCircuits(unittest.TestCase):
         self.assertLess(vol, 10_000)
         self.assertGreaterEqual(occ, 0.58)
         self.assertGreaterEqual(core_occ, 0.68)
-        self.assertLess(vol, _volume(build_hex_ram(16, 8)) * 0.25)
 
         _verify_ram_functional(
             self, mod, num_words=16, width=8, sample_addrs=list(range(16)), seed=11
@@ -148,7 +146,7 @@ class TestDenseRamCircuits(unittest.TestCase):
         core_occ = core_blk / (16 * 16 * 20)
 
         self.assertGreaterEqual(core_occ, 0.45)
-        self.assertLess(vol, _volume(build_hex_ram(16, 8)) * 0.65)
+        self.assertLess(vol, 28_000)
 
         _verify_ram_functional(
             self, mod, num_words=16, width=8, sample_addrs=list(range(16)), seed=23

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from circuits.lib.layout import LayoutConfig
+from circuits.lib.legacy.layout import LayoutConfig
 from circuits.rv32i.hw.cpu import Rv32iLayoutInfo, build_rv32i_cpu
 from circuits.rv32i.sw.elf import ElfImage, load_elf32
 from circuits.rv32i.sw.isa import Rv32iReferenceModel, Rv32iSnapshot

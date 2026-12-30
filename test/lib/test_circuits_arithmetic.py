@@ -3,8 +3,9 @@
 import random
 import unittest
 
-from circuits.lib.arithmetic import (
-    AluOp,
+from circuits.lib.arithmetic import AluOp
+from circuits.lib.common import build_crossbar
+from circuits.lib.legacy.arithmetic import (
     build_alu,
     build_barrel_shifter,
     build_full_adder,
@@ -12,7 +13,6 @@ from circuits.lib.arithmetic import (
     build_ripple_carry_adder,
 )
 from rsceda.hdl.backplane import BackplaneRouter
-from circuits.lib.interconnect import build_crossbar
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.sim.types import Direction, Vec3

@@ -1,41 +1,57 @@
 # Digital Circuit Library Design
 
-This document describes the design conventions, component architecture, and interfaces of the reusable three-dimensional Minecraft Redstone digital circuit library in `src/circuits/`.
+This document describes the package layout, canonical port contracts, technology factory abstraction, and active three-dimensional building blocks in `src/circuits/lib/`.
 
-The library provides parameterized combinational and sequential building blocks suitable for constructing both compact eight-bit processors and full thirty-two-bit RISC-V (`RV32I`) processors.
+The library centers on ultra-dense vertical-stack binary circuits exposed through contract-checked `CircuitTech` factories (`DenseTech`) alongside three-dimensional analog Hex storage and standard primitive gates.
 
-## Layout and Signal Conventions
+## Package Structure
 
-All standard modules follow a consistent three-dimensional orientation for uniform port alignment.
+Active modules under `src/circuits/lib/` are divided into six cohesive areas, plus a temporary `legacy/` quarantine for older v1 modules still consumed by `RV32I` until Phase 5 migrates `RV32I` to `DenseTech`.
 
-- Data flows primarily along the positive X axis (East), with inputs exposed on the West face (`signal_dir = EAST`) and outputs exposed on the East face (`signal_dir = EAST`).
-- Multi-bit buses are arranged least-significant-bit first along the positive Z axis (South), with at least two blocks between adjacent wire lanes to prevent parallel Redstone dust coupling.
-- Circuit modules do not embed manual levers on input pins; standalone verification uses `CircuitHarness.for_module`, which attaches temporary external levers behind each input port.
-- Every module is validated with `World.validate` and `check_crosstalk`.
+- **`circuits.lib.contracts`**: Canonical `ModuleContract` definitions (`LatchSpec`, `RegisterSpec`, `RegFileSpec`, `RamSpec`, `RomSpec`, `AdderSpec`, `AluSpec`, `MuxSpec`) and `assert_matches_contract()`, validating required ports, multi-bit bus widths, directions, and `signal_dir` metadata.
+- **`circuits.lib.tech`**: `CircuitTech` abstract factory and `DenseTech` default implementation supporting automatic multi-bank Z-tiling (`ram_bank_words`, `rom_bank_words`) and immutable single-component overrides via `with_overrides(...)` (accepting either a builder callable or a pre-built `Module`, automatically cloned and contract-checked).
+- **`circuits.lib.memory`**: Vertical-stack binary storage macros (`build_dense_binary_latch`, `build_dense_binary_register`, `build_dense_binary_ram`, `build_dense_binary_ram_banked`, `build_dense_binary_regfile`, `build_dense_binary_rom`) together with two-comparator 4-bit Hex RAM (`build_dense_hex_ram`) and 4-bit Hex codecs (`build_hex_dac4`, `build_hex_adc4`, `place_analog_down_step_4`).
+- **`circuits.lib.arithmetic`**: RISC-V `AluOp` enumeration (`ops.py`), vertical-stack ripple-carry adder (`build_dense_adder`), unified vertical-stack `ADD`/`SUB`/`XOR`/`OR`/`AND` core (`build_dense_alu_core`), and hierarchical 10-operation dense eight-bit ALU (`build_dense_alu`).
+- **`circuits.lib.mux`**: Ultra-dense `D = 7` vertical-stack N:1 bus multiplexers (`build_dense_mux` supporting 2:1, 3:1, 4:1, 8:1, and arbitrary input counts).
+- **`circuits.lib.common`**: Fundamental logic gates (`build_buffer`, `build_not_gate`, `build_or_gate`, `build_nor_gate`, `build_and_gate`, `build_nand_gate`, `build_xor_gate`, `build_xnor_gate`), enable-controlled clock generator (`build_clock_generator`), and three-layer PCB-style zero-crosstalk crossbar router (`build_crossbar`).
+- **`circuits.lib.legacy`**: Quarantine package holding v1 `LayoutConfig`-parameterized modules (`layout`, `mux`, `mux_tree`, `legacy/arithmetic/`, `legacy/memory/`) used by the current thirty-two-bit `RV32I` processor pending its migration to `DenseTech`.
 
-## Configurable Layout Profiles (`circuits.lib.layout`)
+## Canonical Contracts and `DenseTech`
 
-Scalable modules and processor builders accept an optional `layout` parameter (`LayoutConfig | str | None`), defaulting to `LayoutConfig.compact()`.
+Using `DenseTech` decouples higher-level systems (`RedCore-8`, `Design` hardware graphs, and custom user subsystems) from concrete macro constructors.
 
-- **`LayoutConfig.compact()` (default)**: Reduces three-dimensional bounding volume by setting bit-slice pitches (`mux2_slice_pitch = 4`, `register_slice_pitch = 4`, `adder_slice_pitch = 4`, `alu_slice_pitch = 4`, `mem_row_pitch = 8`), enabling three-dimensional vertical-slice arithmetic (`alu_unified_core = True`: lateral-carry adder, unified seven-operation Arithmetic Logic Unit core, two-tier glass-diode control Programmable Logic Array, two-layer hold-bypass three-floor S-folded barrel shifters, two-deck staggered registers, and multi-deck vertically stacked ROM, RAM, and RegisterFile arrays with horizontal switchback merge shafts), enabling Left-Edge column packing (`crossbar_col_pitch = 5`), collecting Arithmetic Logic Unit outputs through a seven-block-wide vertical switchback down-shaft (`alu_compact_collector = True`), cascading three-to-one and four-to-one bus multiplexers (`build_bus_mux3`, `build_bus_mux4`), stacking return corridors across four vertical glass decks (`route_stacked_return`), and stacking processor backplanes vertically (`backplane_col_clearance = 2`, `cpu8_backplane_floors = 8`, `rv32i_backplane_floors = 9`; optional `dual_sided_floorplan = True` places shallow datapath stages on the North side of the backplane).
-- **`LayoutConfig.spacious()`**: Widens bit-slice and memory array pitches (`mux2_slice_pitch = 8`, `register_slice_pitch = 8`, `adder_slice_pitch = 12`, `alu_slice_pitch = 12`, `mem_row_pitch = 12`, `mem_col_pitch = 18`), disables unified-core arithmetic, crossbar packing, and shifter folding (`alu_unified_core = False`), replaces the Arithmetic Logic Unit switchback down-shaft with a straight forty-five-degree staircase, and flattens processor backplanes to a single floor (`track_floors = 1`, `col_clearance = 3`) for visual inspection in Minecraft.
-- **Custom Overrides**: Callers may construct `LayoutConfig(...)` directly to tune individual pitch, folding, unified-core, or backplane parameters while preserving full physical and crosstalk verification.
+```python
+from circuits.lib.memory import build_dense_hex_ram
+from circuits.lib.tech import DenseTech
 
-## Layer Breakdown
+# Default vertical-stack binary technology with automatic Z-banking above 16 words.
+tech = DenseTech(ram_bank_words=16, rom_bank_words=16)
+ram = tech.ram(16, 8)
+alu = tech.alu(8)
 
-The library is structured in six layers of increasing abstraction.
+# Swap RAM to 2-comparator Hex RAM while keeping all other macros unchanged.
+hex_tech = tech.with_overrides(
+    ram=lambda *, num_words, width, **_: build_dense_hex_ram(num_words, width),
+)
+```
 
-- **Primitive Logic Gates (`circuits.lib.gates`)**: Provides `build_buffer`, `build_not_gate`, compact `build_or_gate` (`3 x 2 x 3`), `build_nor_gate`, `build_and_gate` (`4 x 3 x 3`), `build_nand_gate`, parallel subtract-comparator `build_xor_gate` (`6 x 3 x 3`, three Redstone ticks with no overhead bridge), and `build_xnor_gate` (`9 x 3 x 3`) using target-block input capture and input repeaters to eliminate backfeed and direction-dependent wire disconnection.
-- **Multiplexers and Decoders (`circuits.lib.mux`, `circuits.lib.mux_tree`)**: Provides vertically stacked three-dimensional `build_mux2` (`10 x 4 x 3`), `build_bus_mux2` (`slice_pitch = 4` compact / `8` spacious), direct-cascaded `build_bus_mux3` (`slice_pitch = 6`) and `build_bus_mux4` (`slice_pitch = 8`), together with `build_decoder` and `build_bus_mux`, built from comparator subtraction gates and a three-dimensional torch decoding matrix parameterized by address width.
-- **Interconnect (`circuits.lib.interconnect`, `rsceda.hdl.backplane`, `rsceda.hdl.floorplan`)**: Provides `build_crossbar`, a three-layer printed-circuit-board-style zero-crosstalk crossbar router with optional Left-Edge vertical column packing (`col_pitch = 5` compact / `6` spacious) supporting arbitrary lane permutations and one-to-many fanout, `BackplaneRouter`, a configurable multi-floor torch-via backplane router supporting single- and dual-sided vertical track stacking (`track_floors >= 1`, `col_clearance >= 2`) and Left-Edge interval packing, and macro floorplanning primitives (`route_stacked_return`, `OverpassJogAllocator`, `place_in_north_slot`, `drop_north_input`, `route_stacked_north_return`).
-- **Arithmetic and Logic (`circuits.lib.arithmetic`)**: Subpackage (`ops`, `adders`, `adder_lateral`, `shifter_planar`, `shifter_compact`, `alu_control`, `alu_core`, `alu_compact`, `alu_spacious`) providing `AluOp`, three-dimensional `build_half_adder` (`7 x 4 x 3`), stacked `build_full_adder` (`22 x 6 x 5`), `build_ripple_carry_adder` (delegating in compact mode to four-wide direct lateral-carry `build_lateral_adder` with zero carry loopback), vertically stacked dual-floor `build_barrel_shifter`, and parameterized `build_alu` (delegating in compact mode to `build_compact_3d_alu`: a single nine-block-tall `build_unified_alu_core` computing `ADD`, `SUB`, `XOR`, `AND`, `OR`, `SLT`, and `SLTU`, a twelve-block-deep two-tier glass-diode `build_alu_control_pla`, two-layer hold-bypass three-floor S-folded `build_compact_shifter_3d` stages using zero-delay glass turnarounds and zero-mask left-shift slices, a seven-block-wide vertical switchback output shaft, full `zero`, `cout`, `overflow`, and `negative` flags, and zero dead-end wires).
-- **Memory and Storage (`circuits.lib.memory`)**: Subpackage (`latches`, `decoder_slice`, `merge_shaft`, `ram_3d`, `ram`, `rom`) providing compact repeater-locking `build_d_latch` (`4 x 2 x 3`), skew-tolerant master-slave `build_d_flip_flop` (`7 x 2 x 3`) and `build_compact_dff` (`5 x 2 x 3`), loadable `build_register` (two-deck vertically staggered in compact mode with synchronous reset), multi-deck vertically stacked `build_register_file` (`row_pitch = 8`, `col_pitch = 11`, horizontal switchback read-merge shafts, optional hardwired zero register `x0`), addressable `build_ram`, and multi-deck stacked diode-matrix `build_rom`.
-- **Clock Generation (`circuits.lib.clock`)**: Provides an enable-controlled `build_clock_generator` with configurable half-period in Redstone ticks and zero torch burnout.
-- **Automated Three-Dimensional Standard-Cell Synthesis (`circuits.stdcells`, `rsceda.eda`)**: Provides eleven `GLASS`-shielded three-dimensional standard cells (`BUF`, `NOT`, `OR2`, `SUB`, `NOR2`, `AND2`, `NAND2`, `DFF`, `XOR2`, `MUX2`, `HA`) and a C17-accelerated three-dimensional placement and PathFinder routing compiler that synthesizes coordinate-free structural netlists into solid thirty-to-fifty-five-percent-occupancy single modules (see `docs/eda_3d.md`).
+Every component produced by `CircuitTech` satisfies its `ModuleContract` automatically (raising `ContractError` immediately if an override violates port names, widths, or `signal_dir` expectations).
+
+## Dense Vertical-Stack Building Blocks
+
+The active vertical-stack macros pack bit columns along `X` and word or operand rows along `Y` inside razor-thin `Z` blades using only the deterministic Redstone subset (zero pistons, zero observers, zero zero-tick mechanics).
+
+- **Binary Locking-Repeater RAM (`build_dense_binary_ram`, `build_dense_binary_ram_banked`)**: Stacks words vertically at `y_pitch = 2` inside a `D = 7` blade (`29 x 40 x 7` for `16 x 8`, `62.4%` whole-module occupancy, `69.8%` cell-core occupancy), scaling cleanly to `64+` words via `rsceda.hdl.tile_blades_z` multi-bank Z-tiling.
+- **2-Comparator Hex RAM (`build_dense_hex_ram`)**: Stores four-bit nibbles as analog signal strengths `0..15` inside two-comparator memory loops with folded top barrel DACs and bottom SAR ADCs (`34 x 24 x 32` for `16 x 8`), conforming to the identical `RamSpec` binary interface.
+- **Dual-Read Register File (`build_dense_binary_regfile`)**: Vertical-stack register array with two independent read buses (`rdata1`, `rdata2`), single write port, and optional hardwired zero register (`zero_reg=True`, `~34.3%` occupancy at `8 x 8`).
+- **Vertical-Stack ROM (`build_dense_binary_rom`)**: Flush torch-tower NOR decoder and vertical read-bus wire-OR array (`~29.3%` occupancy at `16 x 16`).
+- **Latch and Register (`build_dense_binary_latch`, `build_dense_binary_register`)**: Compact repeater-locking data latch (`lock`, `d`, `q`) and rising-edge master-slave loadable register (`clk`, `we`, optional `rst`, `d`, `q`, `~34.6%` occupancy at 8 bits).
+- **Dense Adder and 10-Op ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)**: Vertical-stack `y_pitch = 4` ripple-carry arithmetic/logic core combined with three `build_dense_mux(3, 8)` barrel-shifter stages, an output mux, and four 3D-synthesized control/flag helper macros wired via `run_macro_flow` (`~21.2%` occupancy at 8 bits).
+- **Dense Vertical-Stack Multiplexer (`build_dense_mux`)**: `D = 7` vertical blade matching the RAM/ROM decoder and `GLASS`-diode read-bus geometry for arbitrary `N:1` selection.
 
 ## Arithmetic Logic Unit Operation Encoding
 
-The `AluOp` enumeration aligns directly with the four-bit RISC-V `RV32I` `{funct7[5], funct3}` encoding so instruction decoders can wire opcode bits straight into `alu.op`.
+The `AluOp` enumeration in `circuits.lib.arithmetic` aligns directly with the four-bit RISC-V `RV32I` `{funct7[5], funct3}` encoding so instruction decoders can wire opcode bits straight into `alu.op`.
 
 - `ADD` (`0`), `SUB` (`8`), `AND` (`7`), `OR` (`6`), `XOR` (`4`).
 - `SLL` (`1`), `SRL` (`5`), `SRA` (`13`).

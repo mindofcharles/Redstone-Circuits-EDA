@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from circuits.lib.arithmetic import build_alu, build_ripple_carry_adder
-from circuits.lib.layout import LayoutConfig, resolve_layout
-from circuits.lib.memory import build_register, build_rom
-from circuits.lib.mux import build_bus_mux2
-from circuits.lib.mux_tree import build_bus_mux3
+from circuits.lib.legacy.arithmetic import build_alu, build_ripple_carry_adder
+from circuits.lib.legacy.layout import LayoutConfig, resolve_layout
+from circuits.lib.legacy.memory import build_register, build_rom
+from circuits.lib.legacy.mux import build_bus_mux2
+from circuits.lib.legacy.mux_tree import build_bus_mux3
 from circuits.rv32i.hw.context import Rv32iBuildCtx, Rv32iLayoutInfo
 from circuits.rv32i.hw.immgen import build_rv32i_immgen
 from circuits.rv32i.hw.mem_ctrl_stage import build_rv32i_mem_and_ctrl

@@ -4,19 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from circuits.lib.clock import build_clock_generator
-from circuits.lib.layout import LayoutConfig
-from circuits.lib.tech import CircuitTech
+from circuits.cpu8.hw import Cpu8LayoutInfo, build_cpu8
 from circuits.cpu8.sw.asm import assemble
-from circuits.cpu8.hw.cpu import Cpu8LayoutInfo, build_cpu8
-from circuits.cpu8.hw.v2 import build_cpu8_v2
-from circuits.cpu8.hw.v3 import build_cpu8_v3
 from circuits.cpu8.sw.isa import Cpu8ReferenceModel, Cpu8Snapshot
+from circuits.lib import build_clock_generator
+from circuits.lib.tech import CircuitTech
 from rsceda.eda.config import MacroFlowConfig
 from rsceda.hdl.harness import CircuitHarness
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
-from rsceda.sim.types import Block, Direction, Vec3
+from rsceda.sim.types import Direction, Vec3
 
 
 @dataclass(frozen=True)
@@ -41,11 +38,10 @@ class Cpu8Runner:
         *,
         ram_words: int = 16,
         rom_words: int | None = None,
-        layout: LayoutConfig | str | None = None,
-        version: str = "v1",
+        density: str = "dense",
         tech: CircuitTech | None = None,
         flow: MacroFlowConfig | None = None,
-        verify_crosstalk: bool = False,
+        verify_crosstalk: bool = True,
         validate: bool = True,
     ) -> None:
         self.words: list[int] = (
@@ -53,27 +49,15 @@ class Cpu8Runner:
         )
         self.ram_words = ram_words
         self.rom_words = rom_words
-        self.version = version
-        if version == "v3":
-            self.module, self.layout = build_cpu8_v3(
-                self.words,
-                ram_words=ram_words,
-                rom_words=rom_words,
-                tech=tech,
-                flow=flow,
-            )
-        elif version == "v2":
-            self.module, self.layout = build_cpu8_v2(
-                self.words, ram_words=ram_words, rom_words=rom_words
-            )
-        elif version == "v1":
-            self.module, self.layout = build_cpu8(
-                self.words, ram_words=ram_words, rom_words=rom_words, layout=layout
-            )
-        else:
-            raise ValueError(
-                f"Unsupported cpu8 version: {version!r} (expected 'v1', 'v2', or 'v3')"
-            )
+        self.density = density
+        self.module, self.layout = build_cpu8(
+            self.words,
+            ram_words=ram_words,
+            rom_words=rom_words,
+            density=density,
+            tech=tech,
+            flow=flow,
+        )
         self.harness = CircuitHarness.for_module(
             self.module,
             validate=validate,
@@ -86,7 +70,6 @@ class Cpu8Runner:
         self.cycles = 0
         self.io_outputs: list[int] = []
 
-        # Initialize inputs to clk=0, rst=0 and let instruction 0 settle cleanly.
         self.harness.write("clk", 0)
         self.harness.write("rst", 0)
         self.harness.run_until_stable(max_gt=5_000)
@@ -178,8 +161,7 @@ def build_clocked_cpu8(
     half_period_rt: int = 1500,
     ram_words: int = 16,
     rom_words: int | None = None,
-    layout: LayoutConfig | str | None = None,
-    version: str = "v1",
+    density: str = "dense",
     tech: CircuitTech | None = None,
     flow: MacroFlowConfig | None = None,
 ) -> tuple[Module, Cpu8LayoutInfo]:
@@ -189,22 +171,14 @@ def build_clocked_cpu8(
     Outputs: ``clk``, ``pc`` (8-bit), ``io_out`` (8-bit), ``halted``.
     """
     words = assemble(program) if isinstance(program, str) else [w & 0xFFFF for w in program]
-    if version == "v3":
-        cpu, info = build_cpu8_v3(
-            words,
-            ram_words=ram_words,
-            rom_words=rom_words,
-            tech=tech,
-            flow=flow,
-        )
-    elif version == "v2":
-        cpu, info = build_cpu8_v2(words, ram_words=ram_words, rom_words=rom_words)
-    elif version == "v1":
-        cpu, info = build_cpu8(words, ram_words=ram_words, rom_words=rom_words, layout=layout)
-    else:
-        raise ValueError(
-            f"Unsupported cpu8 version: {version!r} (expected 'v1', 'v2', or 'v3')"
-        )
+    cpu, info = build_cpu8(
+        words,
+        ram_words=ram_words,
+        rom_words=rom_words,
+        density=density,
+        tech=tech,
+        flow=flow,
+    )
     clk_gen = build_clock_generator(half_period_rt=half_period_rt)
 
     top = Module(f"clocked_{cpu.name}")
@@ -244,3 +218,6 @@ def build_clocked_cpu8(
     top.add_bus("io_out", cpu_inst.bus_positions("io_out"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     top.add_port("halted", cpu_inst.port_pos("halted"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     return top, info
+
+
+__all__ = ["Cpu8RunResult", "Cpu8Runner", "build_clocked_cpu8"]
