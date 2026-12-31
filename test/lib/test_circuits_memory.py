@@ -205,15 +205,18 @@ class TestMemoryAndClockCircuits(unittest.TestCase):
         )
 
     def test_clock_generator_enable_and_period(self) -> None:
-        for hp in (4, 6, 10):
+        for hp in (4, 6, 10, 400):
             with self.subTest(half_period_rt=hp):
                 tb = CircuitHarness.for_module(
                     build_clock_generator(half_period_rt=hp),
                     verify_crosstalk=True,
                     raise_on_burnout=True,
+                    settle=False,
                 )
-                # Disabled -> steady 0 with no pending ticks.
-                self.assertEqual(tb.read("clk"), 0)
+                # Watch the entire start of the delay loop with enable held low.
+                for _ in range(hp * 4):
+                    self.assertEqual(tb.read("clk"), 0)
+                    tb.step_gt(1)
 
                 # Enable oscillator and verify periodic toggling without torch burnout.
                 tb.write("enable", 1)
@@ -239,6 +242,7 @@ class TestMemoryAndClockCircuits(unittest.TestCase):
                 tb.write("enable", 0)
                 tb.run_until_stable(max_gt=hp * 8)
                 self.assertEqual(tb.read("clk"), 0)
+                tb.sim.close()
 
     def test_register_and_regfile_32bit_scale_and_reference(self) -> None:
         # 32-bit Register scale test (verifies zero decay & zero crosstalk across 32 slices).

@@ -27,7 +27,9 @@ from circuits.cpu8.hw.control import (
     _CTRL_ROM_WIDTH,
     _build_ctrl_gate_macros,
 )
-from circuits.cpu8.hw.datapath_routing import extend_write_addresses, prewire_sign_extensions
+from circuits.cpu8.hw.datapath_routing import (
+    compact_datapath_flow, extend_write_addresses, place_datapath_alu, prewire_sign_extensions, primary_read_nets,
+)
 from circuits.cpu8.hw.placement import add_terminal_repeater, place_normalized, place_stacked_above
 from circuits.cpu8.hw.writeback import (
     build_latched_writeback_mux,
@@ -154,7 +156,6 @@ def _assemble_cpu8(
 
     m = Module(f"redcore8_{density}_rom{eff_rom_words}_ram{ram_words}")
 
-    # Place subsystems dynamically from placed bounds with density-scaled corridors.
     ctrl_inst = place_normalized(m, parts.control_rom, (0, 0, 0), "ctrl_rom")
     _, ctrl_hi = ctrl_inst.bounds()
     z_rom = ctrl_hi.z + slab_gap
@@ -247,7 +248,8 @@ def _assemble_cpu8(
         npc_hi.z + slab_gap,
         br_hi.z + (slab_gap if is_spacious else 2),
     )
-    alu_inst = place_normalized(m, parts.alu, (0, 0, z_s4), "alu")
+    alu_inst = place_datapath_alu(m, parts.alu, rf_inst, z_s4)
+    has_read_face = "a_forward" in alu_inst.buses
     return_inst = place_writeback_return(m, rf_inst, height=18) if folded else None
 
     cur_bounds = m.bounds()
@@ -290,7 +292,6 @@ def _assemble_cpu8(
         phase_nets.append(MacroNet("writeback_lock", instruction_ready, [writeback_lock], allow_torch_vias=False))
         commit_out = MacroPin.from_port(wb_inst, "commit", m)
 
-    # 3. Complete inter-macro logical netlist
     pc_d = MacroPin.from_bus(pc_inst, "d", m)
     out_d = MacroPin.from_bus(out_inst, "d", m)
     rom_addr = MacroPin.from_bus(rom_inst, "addr", m)
@@ -336,6 +337,7 @@ def _assemble_cpu8(
     if paired and link_inst is None:
         raise _LayoutRoutingError("Writeback return pins do not match the paired tracks")
     alu_a = MacroPin.from_bus(alu_inst, "a", m)
+    alu_a_forward = MacroPin.from_bus(alu_inst, "a_forward", m) if has_read_face else [None] * 8
     alu_b = MacroPin.from_bus(alu_inst, "b", m)
     alu_op_in = MacroPin.from_bus(alu_inst, "op", m)
     alu_res = MacroPin.from_bus(alu_inst, "result", m)
@@ -400,7 +402,7 @@ def _assemble_cpu8(
         nets.append(MacroNet(f"inst_{i}", ir_q[i], sinks))
 
     for i in range(8):
-        nets.append(MacroNet(f"rd1_{i}", rf_rd1[i], [alu_a[i], out_d[i]]))
+        nets.extend(primary_read_nets(m, i, rf_rd1[i], alu_a[i], alu_a_forward[i], out_d[i]))
         nets.append(MacroNet(f"rd2_{i}", rf_rd2[i], [alub_a[i], ram_wd[i]]))
         nets.append(MacroNet(f"alub_{i}", alub_y[i], [alu_b[i]]))
         res_sinks = [wb_a[i], npc_d[i]]
@@ -467,10 +469,7 @@ def _assemble_cpu8(
     if flow is not None:
         flow_cfg = flow
     elif latched_wb is not None:
-        flow_cfg = MacroFlowConfig.fast(
-            margin_schedule=((1, 0, 0, 1),) if paired else ((1, 0, 0, 1), (2, 1, 1, 2)),
-            max_iters=64, max_expansions=160_000,
-        )
+        flow_cfg = compact_datapath_flow(paired=paired, has_read_face=has_read_face)
     elif is_spacious:
         flow_cfg = MacroFlowConfig.dense(
             margin_schedule=((3, 2, 3, 2), (4, 3, 4, 2)),

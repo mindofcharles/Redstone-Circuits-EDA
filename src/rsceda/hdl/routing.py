@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rsceda.hdl.module import Module
@@ -407,3 +408,32 @@ def place_folded_descent(
         wire(cur)
         direction = direction.opposite
     return entry, entry_dir
+
+
+def place_rising_trace(mod: Module, path: Sequence[Vec3], *, net: str) -> None:
+    """Wire horizontal and upward dust steps, refreshing at straight sections.
+
+    The path starts next to a powered terminal. Use horizontal unit steps
+    with optional one-block rises. Existing floors at the start can carry
+    a signal from an adjacent repeater through the support block.
+    """
+    refresh: dict[int, Direction] = {}
+    last_straight: tuple[int, Direction] | None = None
+    distance = 0
+    for i, pos in enumerate(path):
+        distance += 1
+        if 0 < i < len(path) - 1:
+            delta = path[i + 1].sub(pos)
+            if delta.y == 0 and delta == pos.sub(path[i - 1]):
+                facing = next(d for d in Direction if pos.offset(d) == path[i + 1])
+                last_straight = (i, facing)
+        if distance >= 14:
+            if last_straight is None:
+                raise ValueError("A long dust trace needs a straight section for signal refresh")
+            index, facing = last_straight
+            refresh[index] = facing
+            distance = i - index
+            last_straight = None
+    for i, pos in enumerate(path):
+        block = Block.repeater(refresh[i]) if i in refresh else Block.dust()
+        _place_supported(mod, pos, block, support=Block.glass(), net=net, allow_shared_solid=False)

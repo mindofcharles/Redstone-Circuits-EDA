@@ -4,10 +4,55 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from circuits.cpu8.hw.placement import place_normalized
+from rsceda.eda.config import MacroFlowConfig
 from rsceda.eda.macro_router import MacroNet, MacroPin
-from rsceda.hdl.module import Module
+from rsceda.hdl.module import Module, PlacedInstance
 from rsceda.hdl.routing import place_glass_ladder
 from rsceda.sim.types import Block, Direction, Vec3
+
+
+def place_datapath_alu(m: Module, alu: Module, rf: PlacedInstance, z: int) -> PlacedInstance:
+    """Align the operand input row to the first register-file read row."""
+    x = 0
+    if "a_forward" in alu.buses:
+        bounds = alu.bounds()
+        assert bounds is not None
+        first_operand = alu.buses["a"].positions[0].x - bounds[0].x
+        x = rf.bus_positions("rdata1")[0].x - first_operand
+    return place_normalized(m, alu, (x, 0, z), "alu")
+
+
+def compact_datapath_flow(*, paired: bool, has_read_face: bool) -> MacroFlowConfig:
+    if paired and has_read_face:
+        return MacroFlowConfig.fast(
+            margin_schedule=((1, 0, 0, 1), (2, 1, 0, 1)), max_iters=27, max_expansions=160_000,
+        )
+    return MacroFlowConfig.fast(
+        margin_schedule=((1, 0, 0, 1),) if paired else ((1, 0, 0, 1), (2, 1, 1, 2)),
+        max_iters=64, max_expansions=160_000,
+    )
+
+
+def primary_read_nets(
+    m: Module,
+    bit: int,
+    source: MacroPin,
+    operand: MacroPin,
+    forward: MacroPin | None,
+    out: MacroPin,
+) -> list[MacroNet]:
+    """Join the register-file output to an aligned operand terminal."""
+    if forward is None:
+        return [MacroNet(f"rd1_{bit}", source, [operand, out])]
+    nets = []
+    if source.signal_dir is operand.signal_dir and source.pos.offset(source.signal_dir) == operand.pos:
+        if source.cell_net is not None and operand.cell_net is not None:
+            m.allow_net_coupling(source.cell_net, operand.cell_net)
+    else:
+        nets.append(MacroNet(f"rd1_{bit}", source, [operand]))
+    nets.append(MacroNet(f"reg_out_{bit}", forward, [out]))
+    return nets
 
 
 def extend_write_addresses(m: Module, pins: list[MacroPin]) -> list[MacroPin]:

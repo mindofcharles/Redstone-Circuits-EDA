@@ -11,6 +11,7 @@ from circuits.lib.arithmetic import (
     build_dense_adder,
     build_dense_alu,
     build_dense_alu_core,
+    build_dense_barrel_shifter,
     build_dense_incrementer,
 )
 from circuits.lib.mux import build_dense_mux
@@ -20,6 +21,7 @@ from circuits.lib.memory import (
     build_dense_binary_regfile,
     build_dense_binary_register,
     build_dense_binary_rom,
+    build_dense_word_ram,
 )
 from rsceda.hdl.abutment import measure_occupancy
 from rsceda.hdl.harness import CircuitHarness
@@ -35,6 +37,44 @@ def _clock_pulse(tb: CircuitHarness, *, max_gt: int = 4_000) -> None:
 
 
 class TestDenseMemoryTrio(unittest.TestCase):
+    def test_dense_word_ram_byte_masks_and_aligned_clock(self) -> None:
+        ram = build_dense_word_ram(32)
+        self.assertGreaterEqual(measure_occupancy(ram).occupancy, 0.4)
+        clocks = [lane.port_pos("clk") for lane in ram.instances.values()]
+        tb = CircuitHarness.for_module(ram, validate=True, verify_crosstalk=True)
+        addresses = (0, 17, 31)
+        words = dict.fromkeys(addresses, 0)
+        try:
+            for mask in range(15, -1, -1):
+                address = addresses[mask % len(addresses)]
+                value = (0xF0A0B0C0 ^ (mask * 0x1745739)) & 0xFFFFFFFF
+                bits = sum(0xFF << (8 * lane) for lane in range(4) if mask & (1 << lane))
+                tb.write("addr", address)
+                tb.write("wdata", value)
+                tb.write("byte_we", mask)
+                tb.run_until_stable()
+                self.assertEqual(tb.read("rdata"), words[address])
+                tb.write("clk", 1)
+                for _ in range(30):
+                    tb.step_gt(1)
+                    state = [tb.sim.get_signal_at(pin) > 0 for pin in clocks]
+                    if any(state):
+                        self.assertTrue(all(state), "All bytes must see the same write edge")
+                        break
+                else:
+                    self.fail("The write clock did not reach the byte lanes")
+                tb.run_until_stable()
+                tb.write("clk", 0)
+                tb.run_until_stable()
+                words[address] = (words[address] & ~bits) | (value & bits)
+                self.assertEqual(tb.read("rdata"), words[address])
+
+            tb.verify_vectors(
+                [({"addr": address, "byte_we": 0}, {"rdata": value}) for address, value in words.items()]
+            )
+        finally:
+            tb.sim.close()
+
     def test_dense_binary_ram_banked_32x8_and_64x8(self) -> None:
         for nw, banks, addrs in (
             (32, 2, [0, 1, 15, 16, 17, 24, 31]),
@@ -138,6 +178,63 @@ class TestDenseMemoryTrio(unittest.TestCase):
 
 
 class TestDenseDatapathBuildingBlocks(unittest.TestCase):
+    def test_dense_32_bit_core_result_and_carry(self) -> None:
+        core = build_dense_alu_core(32, decoded_lsb=True)
+        tb = CircuitHarness.for_module(core, validate=True, verify_crosstalk=True)
+        mask = (1 << 32) - 1
+        rng = random.Random(32)
+        pairs = [
+            (0, 0), (mask, 1), (0, 1), (0x7FFFFFFF, 1), (0x80000000, 1),
+            (0x55555555, 0xAAAAAAAA), (mask, mask),
+        ]
+        pairs.extend((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(24))
+        try:
+            for a, b in pairs:
+                for sub, sum_off, xor_off, and_off, result in (
+                    (0, 0, 1, 1, a + b),
+                    (1, 0, 1, 1, a - b),
+                    (0, 1, 0, 1, a ^ b),
+                    (0, 1, 0, 0, a | b),
+                    (0, 1, 1, 0, a & b),
+                ):
+                    carry = int(a >= b if sub else a + b > mask)
+                    tb.verify_vectors([(
+                        {"a": a, "b": b, "is_sub": sub, "nen_sum": sum_off, "nen_p": xor_off, "nen_g": and_off},
+                        {"y": result & mask, "cout": carry},
+                    )], max_gt=1000)
+        finally:
+            tb.sim.close()
+
+    def test_folded_barrel_shifter_all_distances_at_8_and_32_bits(self) -> None:
+        for width in (8, 32):
+            with self.subTest(width=width):
+                mask = (1 << width) - 1
+                stages = width.bit_length() - 1
+                data = range(256) if width == 8 else (
+                    0, 1, 0x7FFFFFFF, 0x80000001, 0x55555555, 0xAAAAAAAA, mask,
+                    *(1 << i for i in range(width)),
+                )
+                tb = CircuitHarness.for_module(
+                    build_dense_barrel_shifter(width), validate=True, verify_crosstalk=True,
+                )
+                try:
+                    for value in data:
+                        signed = value - (mask + 1) if value >> (width - 1) else value
+                        tb.write("data", value)
+                        for shift in range(width):
+                            right_select = sum(((shift >> i) & 1) << (2 * i) for i in range(stages))
+                            for select, fill, expected in (
+                                (right_select << 1, 0, (value << shift) & mask),
+                                (right_select, 0, value >> shift),
+                                (right_select, (1 << stages) - 1 if signed < 0 else 0, (signed >> shift) & mask),
+                            ):
+                                tb.write("sel", select)
+                                tb.write("fill", fill)
+                                tb.run_until_stable(max_gt=400)
+                                self.assertEqual(tb.read("y"), expected, (width, value, shift, select, fill))
+                finally:
+                    tb.sim.close()
+
     def test_dense_binary_latch_and_reset_register(self) -> None:
         lat = build_dense_binary_latch(16)
         self.assertGreaterEqual(measure_occupancy(lat).occupancy, 0.48)

@@ -11,7 +11,7 @@ Active modules under `src/circuits/lib/` are divided into six cohesive areas, pl
 - **`circuits.lib.contracts`**: Canonical `ModuleContract` definitions (`LatchSpec`, `RegisterSpec`, `RegFileSpec`, `RamSpec`, `RomSpec`, `AdderSpec`, `AluSpec`, `MuxSpec`) and `assert_matches_contract()`, validating required ports, multi-bit bus widths, directions, and `signal_dir` metadata.
 - **`circuits.lib.tech`**: `CircuitTech` abstract factory and `DenseTech` default implementation supporting automatic multi-bank Z-tiling (`ram_bank_words`, `rom_bank_words`) and immutable single-component overrides via `with_overrides(...)` (accepting either a builder callable or a pre-built `Module`, automatically cloned and contract-checked).
 - **`circuits.lib.memory`**: Vertical-stack binary storage macros (`build_dense_binary_latch`, `build_dense_binary_register`, `build_dense_binary_ram`, `build_dense_binary_ram_banked`, `build_dense_binary_regfile`, `build_dense_binary_rom`) together with two-comparator 4-bit Hex RAM (`build_dense_hex_ram`) and 4-bit Hex codecs (`build_hex_dac4`, `build_hex_adc4`, `place_analog_down_step_4`).
-- **`circuits.lib.arithmetic`**: RISC-V `AluOp` enumeration (`ops.py`), vertical-stack ripple-carry adder (`build_dense_adder`), unified vertical-stack `ADD`/`SUB`/`XOR`/`OR`/`AND` core (`build_dense_alu_core`), and hierarchical 10-operation dense eight-bit ALU (`build_dense_alu`).
+- **`circuits.lib.arithmetic`** includes the RISC-V `AluOp` encoding, vertical-stack adders and arithmetic cores, folded barrel shifters, and ten-operation ALUs at 8 and 32 bits (`build_dense_alu`).
 - **`circuits.lib.mux`**: Ultra-dense `D = 7` vertical-stack N:1 bus multiplexers (`build_dense_mux` supporting 2:1, 3:1, 4:1, 8:1, and arbitrary input counts).
 - **`circuits.lib.common`**: Fundamental logic gates (`build_buffer`, `build_not_gate`, `build_or_gate`, `build_nor_gate`, `build_and_gate`, `build_nand_gate`, `build_xor_gate`, `build_xnor_gate`), enable-controlled clock generator (`build_clock_generator`), and three-layer PCB-style zero-crosstalk crossbar router (`build_crossbar`).
 - **`circuits.lib.legacy`**: Quarantine package holding v1 `LayoutConfig`-parameterized modules (`layout`, `mux`, `mux_tree`, `legacy/arithmetic/`, `legacy/memory/`) used by the current thirty-two-bit `RV32I` processor pending its migration to `DenseTech`.
@@ -46,7 +46,14 @@ The active vertical-stack macros pack bit columns along `X` and word or operand 
 - **Dual-Read Register File (`build_dense_binary_regfile`)**: Vertical-stack register array with two independent read buses (`rdata1`, `rdata2`), single write port, and optional hardwired zero register (`zero_reg=True`, `~34.3%` occupancy at `8 x 8`).
 - **Vertical-Stack ROM (`build_dense_binary_rom`)**: Flush torch-tower NOR decoder and vertical read-bus wire-OR array (`~29.3%` occupancy at `16 x 16`).
 - **Latch and Register (`build_dense_binary_latch`, `build_dense_binary_register`)**: Compact repeater-locking data latch (`lock`, `d`, `q`) and rising-edge master-slave loadable register (`clk`, `we`, optional `rst`, `d`, `q`, `~34.6%` occupancy at 8 bits).
-- **Dense Adder and 10-Op ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)**: Vertical-stack `y_pitch = 4` ripple-carry arithmetic/logic core combined with three `build_dense_mux(3, 8)` barrel-shifter stages, an output mux, and four 3D-synthesized control/flag helper macros wired via `run_macro_flow` (`~21.2%` occupancy at 8 bits).
+- **Dense Adder and ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)** use a vertical ripple-carry core with four blocks between slices.
+  The eight-bit ALU fixes the crossovers between the shift stages and combines arithmetic and shift results in paired lanes.
+  The 32-bit ALU uses five fixed barrel-shift stages and four byte-wide zero detectors.
+  Its first floorplan places 75,919 blocks in `109 x 140 x 99`.
+  The legacy 32-bit ALU places 97,535 blocks in `107 x 50 x 151`.
+- **Folded Barrel Shifter (`build_dense_barrel_shifter`)** has fixed bypass, left-shift, and right-shift tracks with a fill input for each shift distance.
+- **Byte-Masked Word RAM (`build_dense_word_ram`)** places four byte blades on a shared word address and a delay-matched write clock.
+  The `32 x 32` configuration uses 42,072 blocks in `30 x 81 x 43` at 40.26% occupancy.
 - **Dense Incrementer (`build_dense_incrementer`)** uses alternating mirrored half-adders for a fixed increment, with the carry rising along the edge of each slice. The eight-bit module measures `8 x 31 x 4` and uses 298 blocks.
 - **Dense Vertical-Stack Multiplexer (`build_dense_mux`)**: `D = 7` vertical blade matching the RAM/ROM decoder and `GLASS`-diode read-bus geometry for arbitrary `N:1` selection.
 

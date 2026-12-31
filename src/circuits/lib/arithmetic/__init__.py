@@ -2,6 +2,7 @@
 
 from circuits.lib.arithmetic.dense_adder import build_dense_adder, build_dense_alu_core
 from circuits.lib.arithmetic.dense_alu import build_dense_alu
+from circuits.lib.arithmetic.dense_barrel_shifter import build_dense_barrel_shifter
 from circuits.lib.arithmetic.dense_incrementer import build_dense_incrementer
 from circuits.lib.arithmetic.ops import AluOp
 
@@ -10,5 +11,6 @@ __all__ = [
     "build_dense_adder",
     "build_dense_alu",
     "build_dense_alu_core",
+    "build_dense_barrel_shifter",
     "build_dense_incrementer",
 ]

@@ -5,6 +5,7 @@ from circuits.lib.arithmetic import (
     build_dense_adder,
     build_dense_alu,
     build_dense_alu_core,
+    build_dense_barrel_shifter,
     build_dense_incrementer,
 )
 from circuits.lib.common import (
@@ -43,6 +44,7 @@ from circuits.lib.memory import (
     build_dense_binary_register,
     build_dense_binary_rom,
     build_dense_hex_ram,
+    build_dense_word_ram,
     build_hex_adc4,
     build_hex_dac4,
     place_analog_down_step_4,
@@ -82,6 +84,7 @@ __all__ = [
     "build_dense_adder",
     "build_dense_alu",
     "build_dense_alu_core",
+    "build_dense_barrel_shifter",
     "build_dense_binary_latch",
     "build_dense_binary_ram",
     "build_dense_binary_ram_banked",
@@ -91,6 +94,7 @@ __all__ = [
     "build_dense_hex_ram",
     "build_dense_incrementer",
     "build_dense_mux",
+    "build_dense_word_ram",
     "build_hex_adc4",
     "build_hex_dac4",
     "build_nand_gate",

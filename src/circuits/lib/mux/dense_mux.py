@@ -56,11 +56,18 @@ def _place_mux_refresh_slice(
             m.set_block((xi, y_ref + 1, 4), Block.dust(), net=rnet)
 
 
-def build_dense_mux(num_inputs: int, width: int, *, input_order: tuple[int, ...] | None = None) -> Module:
+def build_dense_mux(
+    num_inputs: int,
+    width: int,
+    *,
+    input_order: tuple[int, ...] | None = None,
+    strict_select: bool = False,
+) -> Module:
     """Build an ultra-dense 3D vertical-stack ``num_inputs``:1 multiplexer of ``width`` bits.
 
     ``input_order`` optionally lists the logical input indices from bottom to top.
     The select encoding and bus names still follow the logical indices.
+    With ``strict_select``, out-of-range select codes leave the output low.
 
     Ports:
     - ``sel`` (``ceil(log2(num_inputs))``-bit INPUT, ``signal_dir=SOUTH``); for 2:1, exposed
@@ -135,8 +142,8 @@ def build_dense_mux(num_inputs: int, width: int, *, input_order: tuple[int, ...]
         rd_net = f"nrd_{w}"
         m.allow_net_coupling(sel_net, rd_net)
 
-        # Decoder towers + taps (skip bit 0 on word 2 of a 3:1 mux so sel=2 and sel=3 both pick c!)
-        skip_bit0 = (num_inputs == 3 and w == 2)
+        # The default three-way selector gives c priority when both select bits are high.
+        skip_bit0 = num_inputs == 3 and w == 2 and not strict_select
         for k in range(sel_bits):
             xk = x_dec0 + sel_pitch * k
             t_net = f"sel_t_{k}"

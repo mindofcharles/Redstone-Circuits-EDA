@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 
+from circuits.lib.arithmetic import AluOp, build_dense_alu
 from circuits.rv32i import (
     IMM_FMT_B,
     IMM_FMT_I,
@@ -16,6 +17,7 @@ from circuits.rv32i import (
     Rv32iRunner,
     align_load_word,
     build_rv32i_control,
+    build_rv32i_dense_memory,
     build_rv32i_immgen,
     build_rv32i_load_align,
     build_rv32i_store_align,
@@ -24,7 +26,9 @@ from circuits.rv32i import (
     decode_rv32i,
     run_elf_on_qemu,
 )
+from circuits.rv32i.sw.isa import eval_alu32
 from rsceda import CircuitHarness
+from rsceda.sim.types import BlockType
 
 
 def _expected_rv32i_control(
@@ -202,6 +206,70 @@ int main(void) {
 
 
 class TestRv32iHardwareSubmodules(unittest.TestCase):
+    def test_dense_memory_store_and_load_alignment(self) -> None:
+        tb = CircuitHarness.for_module(build_rv32i_dense_memory(), validate=True, verify_crosstalk=True)
+        transactions = (
+            (0, 0, 2, 0xDB8123FD),
+            (0, 1, 0, 0x7189),
+            (0, 2, 1, 0x88017890),
+            (17, 0, 2, 0x5573DFFC),
+            (31, 0, 2, 0xAAAAEEFF),
+            (17, 0, 1, 0xA9FF3410),
+            (31, 3, 0, 0xBB),
+        )
+        stored: dict[int, int] = {}
+        try:
+            for address, offset, size, value in transactions:
+                byte_count = 1 << size
+                byte_we = ((1 << byte_count) - 1) << offset
+                bit_mask = ((1 << (8 * byte_count)) - 1) << (8 * offset)
+                stored[address] = (stored.get(address, 0) & ~bit_mask) | ((value << (8 * offset)) & bit_mask)
+                for name, signal in (
+                    ("addr", address), ("store_data", value), ("store_size", size), ("byte_we", byte_we),
+                ):
+                    tb.write(name, signal)
+                tb.run_until_stable(max_gt=1200)
+                for clock in (1, 0):
+                    tb.write("clk", clock)
+                    tb.run_until_stable(max_gt=1200)
+                tb.write("byte_we", 0)
+                vectors = []
+                for fmt in (0, 1, 2, 4, 5):
+                    offsets = (0,) if fmt == 2 else (0, 2) if fmt in (1, 5) else range(4)
+                    for i in offsets:
+                        vectors.append((
+                            {"addr": address, "load_ctrl": (fmt << 2) | i},
+                            {"data": align_load_word(stored[address], i, fmt)},
+                        ))
+                tb.verify_vectors(vectors, max_gt=1200)
+            tb.verify_vectors([
+                ({"addr": address, "load_ctrl": 2 << 2}, {"data": value}) for address, value in stored.items()
+            ], max_gt=1200)
+        finally:
+            tb.sim.close()
+
+    def test_dense_alu32_operations_and_open_result_pins(self) -> None:
+        mod = build_dense_alu(32)
+        result = mod.buses["result"]
+        for i, pos in enumerate(result.positions):
+            facing = result.bit_signal_dir(i)
+            self.assertIsNotNone(facing)
+            self.assertIs(mod.get_block(pos).facing, facing)
+            self.assertIs(mod.get_block(pos.offset(facing)).kind, BlockType.AIR)
+        tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
+        values = (0, 1, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x55555555, 0xAAAAAAAA, 0xFFFFFFFF)
+        try:
+            for op in AluOp:
+                amounts = range(32) if op in (AluOp.SLL, AluOp.SRL, AluOp.SRA) else values
+                vectors = []
+                for a in values:
+                    for b in amounts:
+                        expected, zero = eval_alu32(a, b, int(op))
+                        vectors.append(({"a": a, "b": b, "op": int(op)}, {"result": expected, "zero": int(zero)}))
+                tb.verify_vectors(vectors, max_gt=1600)
+        finally:
+            tb.sim.close()
+
     def test_immgen_all_five_formats_and_crosstalk(self) -> None:
         tb = CircuitHarness.for_module(build_rv32i_immgen(), verify_crosstalk=True)
         words = [0x00000000, 0xFFFFFFFF, 0xDEADBEEF, 0x80100113, 0xFE0516E3, 0x7FF000EF]

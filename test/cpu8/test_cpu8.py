@@ -346,14 +346,16 @@ class TestRedCore8Hardware(unittest.TestCase):
         """
         runner = Cpu8Runner(src, ram_words=16)
         occ = measure_occupancy(runner.module)
-        self.assertLessEqual(occ.volume, 175_122)
-        self.assertLess(occ.block_count, 51_809)
+        self.assertLessEqual(occ.volume, 187_248)
+        self.assertLess(occ.block_count, 51_647)
         self.assertEqual(runner.layout.increment_inst.module_name, "dense_incrementer_8")
         self.assertIsNotNone(runner.layout.writeback_return_inst)
         self.assertIsNotNone(runner.layout.writeback_link_inst)
         writeback = runner.layout.writeback_inst
         for source, sink in zip(runner.layout.ram_inst.bus_positions("rdata"), writeback.bus_positions("b")):
             self.assertEqual(source.offset(Direction.SOUTH, 5), sink)
+        for source, sink in zip(runner.layout.rf_inst.bus_positions("rdata1"), runner.layout.alu_inst.bus_positions("a")):
+            self.assertEqual(source.offset(Direction.SOUTH), sink)
         self.assertEqual(runner.pc, 0)
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)
@@ -483,7 +485,10 @@ class TestRedCore8Hardware(unittest.TestCase):
         """
         hp = 1500
         top, _ = build_clocked_cpu8(src, half_period_rt=hp, ram_words=8)
-        tb = CircuitHarness.for_module(top, validate=True, verify_crosstalk=False)
+        tb = CircuitHarness.for_module(top, validate=True, verify_crosstalk=False, settle=False)
+        tb.step_rt(hp * 2)
+        self.assertEqual(tb.read("clk"), 0)
+        self.assertEqual(tb.read("pc"), 0)
         tb.write("rst", 0)
         tb.write("enable", 1)
 
@@ -495,6 +500,7 @@ class TestRedCore8Hardware(unittest.TestCase):
         self.assertEqual(tb.read("halted"), 1)
         self.assertEqual(tb.read("io_out"), 42)
         self.assertEqual(tb.read("pc"), 5)
+        tb.sim.close()
 
 
 if __name__ == "__main__":
