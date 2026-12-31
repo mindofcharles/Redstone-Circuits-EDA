@@ -361,3 +361,49 @@ def place_glass_ladder(
         cur = nxt
         forward = forward.opposite
     return cur
+
+
+def place_folded_descent(
+    mod: Module,
+    bottom: Vec3,
+    forward: Direction,
+    height: int,
+    *,
+    net: str,
+) -> tuple[Vec3, Direction]:
+    """Feed a bottom dust tap from above in a one-wide, four-block-deep lane.
+
+    Each two-block drop refreshes the signal with a repeater and reverses the
+    horizontal direction. The conductive support under ``bottom`` can feed
+    a repeater facing ``forward`` one block lower. Return the input repeater
+    position and direction so matching lanes can be connected as one bus.
+    """
+    if not forward.is_horizontal or height < 2 or height % 2:
+        raise ValueError("A folded descent requires a horizontal direction and a positive even height")
+
+    folds = height // 2
+    direction = forward.opposite if folds % 2 else forward
+    cur = bottom.up(height)
+    if direction is forward.opposite:
+        cur = cur.offset(forward, 3)
+    entry_dir = direction
+    entry = cur.offset(entry_dir.opposite)
+
+    def repeater(pos: Vec3, facing: Direction) -> None:
+        mod.set_block(pos.down(), Block.glass())
+        mod.set_block(pos, Block.repeater(facing), net=net)
+
+    def wire(pos: Vec3) -> None:
+        mod.set_block(pos.down(), Block.solid(), net=net)
+        mod.set_block(pos, Block.dust(), net=net)
+
+    repeater(entry, entry_dir)
+    wire(cur)
+    for _ in range(folds):
+        cur = cur.down().offset(direction)
+        repeater(cur, direction)
+        wire(cur.offset(direction))
+        cur = cur.down().offset(direction, 2)
+        wire(cur)
+        direction = direction.opposite
+    return entry, entry_dir

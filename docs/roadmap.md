@@ -2,11 +2,18 @@
 
 This document tracks planned engineering enhancements for the `rsceda` simulator, digital circuit library, and processor implementations.
 
+## RedCore-8 Datapath Layout
+
+- The dense writeback assembly uses paired tracks from the latched multiplexer and a common folded descent for the data and register-file clock. The 16-word Fibonacci benchmark tracks envelope, interconnect blocks, and the interval between latching and writing.
+- Use the same placement and timing checks to establish regular operand and control paths. The fixed sign-extension taps provide a starting point for shared branches.
+- Use the eight-bit arithmetic logic unit to refine the same approach. Start with a repeated bit-slice layout for the `1`, `2`, and `4` shift stages, then place the register file, ALU, and writeback multiplexer around the resulting buses. Verify all ten operations and the zero flag before comparing the complete processor.
+
 ## Phase 5: Dense `RV32I` Migration and `legacy/` Retirement
 
 With `RedCore-8`, `DenseTech`, `MacroFlow`, automatic three-dimensional macro placement (`place_macros_3d`), and mixed HDL (`Design`) established, `RV32I` is the only remaining consumer of `circuits.lib.legacy`.
 
-- **32-Bit Dense Datapath Primitives**: Extend `DenseTech` with 32-bit vertical-stack arithmetic (`build_dense_alu(32)`), 32-bit alignment and sign-extension helpers, and verified `32 x 32` dense register files and multi-bank RAM/ROM blocks.
+- **32-Bit Dense Datapath Primitives**: Apply the validated placement and bus patterns to 32-bit arithmetic and shifts, alignment and sign extension, and byte-enabled memory.
+  The `32 x 32` dense register file passes all 1,024 simultaneous read-address combinations and accepts writes through the folded data and clock lanes.
 - **Hierarchical Dense `RV32I` Assembly**: Rebuild `circuits.rv32i.hw` on `DenseTech + MacroFlow` with `density="dense" | "spacious"` support while passing all existing Clang/LLD/QEMU bare-metal C hardware tests.
 - **Legacy Cleanup**: Retire `circuits/lib/legacy/` and legacy floorplanning helpers once `RV32I` runs natively on the unified dense stack.
 

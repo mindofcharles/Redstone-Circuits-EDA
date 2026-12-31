@@ -24,6 +24,8 @@ class Cpu8LayoutInfo:
     out_inst: PlacedInstance
     instruction_inst: PlacedInstance
     writeback_inst: PlacedInstance
+    writeback_return_inst: PlacedInstance | None
+    writeback_link_inst: PlacedInstance | None
     increment_inst: PlacedInstance
 
 

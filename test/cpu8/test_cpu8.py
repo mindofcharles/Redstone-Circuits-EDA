@@ -15,11 +15,15 @@ from circuits.cpu8 import (
     decode_inst,
     disassemble,
 )
-from circuits.cpu8.hw.writeback import build_latched_writeback_mux
+from circuits.cpu8.hw.writeback import build_latched_writeback_mux, place_writeback_return
+from circuits.cpu8.hw.writeback_link import place_writeback_link
+from circuits.lib.memory import build_dense_binary_regfile
 from circuits.lib.mux import build_dense_mux
+from rsceda.eda.macro_router import MacroPin
 from rsceda.hdl.abutment import measure_occupancy
 from rsceda.hdl.harness import CircuitHarness
-from rsceda.sim.types import Direction
+from rsceda.hdl.module import Module, PortDirection
+from rsceda.sim.types import Block, Direction
 
 
 def _expected_control(op_int: int, func: int, zero: int, res0: int, rst: int) -> dict[str, int]:
@@ -209,6 +213,64 @@ class TestWritebackMux(unittest.TestCase):
         finally:
             tb.sim.close()
 
+    def test_folded_register_inputs_preserve_data_and_clock(self) -> None:
+        for words, width in ((8, 8), (32, 32)):
+            with self.subTest(width=width):
+                top = Module("writeback_test")
+                rf = top.place(build_dense_binary_regfile(words, width), name="rf")
+                path = place_writeback_return(top, rf, height=18)
+                for name in ("waddr", "raddr1", "raddr2", "rdata1", "rdata2"):
+                    bus = rf.bus(name)
+                    top.add_bus(name, bus.positions, bus.direction, signal_dir=bus.signal_dir)
+                data = path.bus("data")
+                if width == 8:
+                    entries = MacroPin.from_bus(path, "data", top)
+                    sources = []
+                    for i, entry in enumerate(entries):
+                        pos = entry.pos.add((-4, 23, 2))
+                        net = f"source_{i}"
+                        top.set_block(pos.down(), Block.glass())
+                        top.set_block(pos, Block.repeater(Direction.SOUTH), net=net)
+                        sources.append(MacroPin(pos, Direction.SOUTH, net))
+                    self.assertIsNotNone(place_writeback_link(top, sources, entries))
+                    top.add_bus("data", [p.pos for p in sources], PortDirection.INPUT, signal_dir=Direction.SOUTH)
+                else:
+                    top.add_bus("data", data.positions, PortDirection.INPUT, signal_dirs=data.signal_dirs)
+                for name, inst in (("clk", path), ("we", rf)):
+                    port = inst.port(name)
+                    top.add_port(name, port.pos, PortDirection.INPUT, signal_dir=port.signal_dir)
+
+                h = CircuitHarness.for_module(top, validate=True, verify_crosstalk=True)
+                try:
+                    mask = (1 << width) - 1
+                    h.write("data", mask)
+                    wdata_ports = rf.bus_positions("wdata")
+                    for _ in range(150):
+                        h.step_gt(1)
+                        received = [h.sim.get_signal_at(p) > 0 for p in wdata_ports]
+                        if any(received):
+                            self.assertTrue(all(received), "Writeback bits must arrive together")
+                            break
+                    else:
+                        self.fail("Writeback data did not reach the register file")
+                    values = (0x55555555 & mask, 0xAAAAAAAA & mask, mask)
+                    h.write("we", 1)
+                    for addr, value in zip((1, words // 2, words - 1), values):
+                        h.write("waddr", addr)
+                        h.write("data", value)
+                        h.run_until_stable()
+                        for clk in (1, 0):
+                            h.write("clk", clk)
+                            h.run_until_stable()
+                    h.write("we", 0)
+                    h.verify_vectors([
+                        ({"raddr1": 1, "raddr2": words - 1}, {"rdata1": values[0], "rdata2": values[2]}),
+                        ({"raddr1": words // 2, "raddr2": 1}, {"rdata1": values[1], "rdata2": values[0]}),
+                        ({"raddr1": 0, "raddr2": words // 2}, {"rdata1": 0, "rdata2": values[1]}),
+                    ])
+                finally:
+                    h.sim.close()
+
 
 class TestRedCore8Hardware(unittest.TestCase):
     def test_alu_branches_r0_immutability_reset_and_crosstalk(self) -> None:
@@ -284,9 +346,11 @@ class TestRedCore8Hardware(unittest.TestCase):
         """
         runner = Cpu8Runner(src, ram_words=16)
         occ = measure_occupancy(runner.module)
-        self.assertLessEqual(occ.volume, 177_284)
-        self.assertLess(occ.block_count, 54_404)
+        self.assertLessEqual(occ.volume, 175_122)
+        self.assertLess(occ.block_count, 51_809)
         self.assertEqual(runner.layout.increment_inst.module_name, "dense_incrementer_8")
+        self.assertIsNotNone(runner.layout.writeback_return_inst)
+        self.assertIsNotNone(runner.layout.writeback_link_inst)
         writeback = runner.layout.writeback_inst
         for source, sink in zip(runner.layout.ram_inst.bus_positions("rdata"), writeback.bus_positions("b")):
             self.assertEqual(source.offset(Direction.SOUTH, 5), sink)

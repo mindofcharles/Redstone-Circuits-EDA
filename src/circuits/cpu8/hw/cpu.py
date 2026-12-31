@@ -27,8 +27,15 @@ from circuits.cpu8.hw.control import (
     _CTRL_ROM_WIDTH,
     _build_ctrl_gate_macros,
 )
+from circuits.cpu8.hw.datapath_routing import extend_write_addresses, prewire_sign_extensions
 from circuits.cpu8.hw.placement import add_terminal_repeater, place_normalized, place_stacked_above
-from circuits.cpu8.hw.writeback import build_latched_writeback_mux, place_ram_writeback, tap_instruction_lock
+from circuits.cpu8.hw.writeback import (
+    build_latched_writeback_mux,
+    place_ram_writeback,
+    place_writeback_return,
+    tap_instruction_lock,
+)
+from circuits.cpu8.hw.writeback_link import place_writeback_link
 from circuits.lib.arithmetic.dense_incrementer import build_dense_incrementer
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
 from circuits.lib.mux.dense_mux import build_dense_mux
@@ -108,15 +115,16 @@ def build_cpu8(
         writeback_latch=active_tech.latch(8),
     )
     if density == "dense" and eff_rom_words == ram_words == 16 and active_tech == DEFAULT_TECH:
-        try:
-            # Raise the RAM input row so the output latch can sit lower.
-            wb_mux = build_dense_mux(4, 8, input_order=(0, 2, 1, 3))
-            latched_wb = build_latched_writeback_mux(wb_mux)
-            if latched_wb is not None:
-                return _assemble_cpu8(parts, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb)
-        except (CollisionError, CrosstalkError, _LayoutRoutingError):
-            # Other macro geometries or a restricted flow can require the open floorplan.
-            pass
+        # Raise the RAM input row so the output latch can sit lower.
+        latched_wb = build_latched_writeback_mux(build_dense_mux(4, 8, input_order=(0, 2, 1, 3)))
+        if latched_wb is not None:
+            for return_style in ("paired", "folded", "routed"):
+                try:
+                    return _assemble_cpu8(
+                        parts, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb, return_style=return_style
+                    )
+                except (CollisionError, CrosstalkError, _LayoutRoutingError):
+                    continue
     return _assemble_cpu8(parts, eff_rom_words, ram_words, density, flow)
 
 
@@ -128,7 +136,10 @@ def _assemble_cpu8(
     flow: MacroFlowConfig | None,
     *,
     latched_wb: Module | None = None,
+    return_style: str = "routed",
 ) -> tuple[Module, Cpu8LayoutInfo]:
+    folded = return_style != "routed"
+    paired = return_style == "paired"
     rom_ab = eff_rom_words.bit_length() - 1
     ram_ab = ram_words.bit_length() - 1
 
@@ -163,8 +174,6 @@ def _assemble_cpu8(
     ram_inst = place_normalized(m, parts.ram, (0, 0, z_s2), "ram")
     _, ram_hi = ram_inst.bounds()
     ram_is_wide = (ram_hi.z - z_s2 + 1) > 10
-    if latched_wb is not None and ram_is_wide:
-        raise _LayoutRoutingError("The straight writeback seam requires a single RAM blade")
     reg_x = ram_hi.x + reg_gap
     pc_inst = place_normalized(m, parts.register, (reg_x, 1, z_s2), "pc")
     _, pc_hi = pc_inst.bounds()
@@ -179,7 +188,7 @@ def _assemble_cpu8(
         max(ram_hi.z + slab_gap, pc_hi.z + (slab_gap if is_spacious else 1), out_hi.z + 1, we_hi.z + 1)
         + address_clearance
     )
-    rf_inst = place_normalized(m, parts.rf, (0, 0, z_s3), "rf")
+    rf_inst = place_normalized(m, parts.rf, (0, 0, z_s3 + int(folded)), "rf")
     _, rf_hi = rf_inst.bounds()
     y_mux_bot = rf_hi.y + mux_v_gap
     mux_bounds = parts.mux4.bounds()
@@ -217,7 +226,7 @@ def _assemble_cpu8(
     br_inst = place_normalized(
         m,
         parts.branch_control,
-        (rf_hi.x + (3 if is_spacious else 1), br_y, lower_mux_south + (3 if is_spacious else 2)),
+        (rf_hi.x + (3 if is_spacious else 1), br_y, lower_mux_south + (3 if is_spacious else 2) - 2 * int(paired)),
         "ctrl_br",
     )
     _, br_hi = br_inst.bounds()
@@ -233,8 +242,13 @@ def _assemble_cpu8(
         m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
         if pc1_cin.cell_net is not None:
             m.allow_net_coupling("pc1_one", pc1_cin.cell_net)
-    z_s4 = max(rf_hi.z + slab_gap, npc_hi.z + slab_gap, br_hi.z + (slab_gap if is_spacious else 2))
+    z_s4 = max(
+        rf_hi.z + slab_gap - int(folded) - int(paired),
+        npc_hi.z + slab_gap,
+        br_hi.z + (slab_gap if is_spacious else 2),
+    )
     alu_inst = place_normalized(m, parts.alu, (0, 0, z_s4), "alu")
+    return_inst = place_writeback_return(m, rf_inst, height=18) if folded else None
 
     cur_bounds = m.bounds()
     assert cur_bounds is not None
@@ -288,7 +302,9 @@ def _assemble_cpu8(
     rf_r1 = MacroPin.from_bus(rf_inst, "raddr1", m)
     rf_r2 = MacroPin.from_bus(rf_inst, "raddr2", m)
     rf_wa = MacroPin.from_bus(rf_inst, "waddr", m)
-    rf_wd = MacroPin.from_bus(rf_inst, "wdata", m)
+    rf_wd = MacroPin.from_bus(return_inst, "data", m) if return_inst else MacroPin.from_bus(rf_inst, "wdata", m)
+    if folded:
+        rf_wa = extend_write_addresses(m, rf_wa)
     rf_rd1 = MacroPin.from_bus(rf_inst, "rdata1", m)
     rf_rd2 = MacroPin.from_bus(rf_inst, "rdata2", m)
     ram_addr = MacroPin.from_bus(ram_inst, "addr", m)
@@ -316,6 +332,9 @@ def _assemble_cpu8(
     wb_d = MacroPin.from_bus(wb_inst, "d", m)
     wb_y = MacroPin.from_bus(wb_inst, "y", m)
     wb_sel = MacroPin.from_bus(wb_inst, "sel", m)
+    link_inst = place_writeback_link(m, wb_y, rf_wd) if paired else None
+    if paired and link_inst is None:
+        raise _LayoutRoutingError("Writeback return pins do not match the paired tracks")
     alu_a = MacroPin.from_bus(alu_inst, "a", m)
     alu_b = MacroPin.from_bus(alu_inst, "b", m)
     alu_op_in = MacroPin.from_bus(alu_inst, "op", m)
@@ -333,7 +352,7 @@ def _assemble_cpu8(
             [
                 MacroPin.from_port(pc_inst, "clk", m),
                 MacroPin.from_port(out_inst, "clk", m),
-                MacroPin.from_port(rf_inst, "clk", m),
+                MacroPin.from_port(return_inst or rf_inst, "clk", m),
                 MacroPin.from_port(ram_inst, "clk", m),
             ],
             allow_torch_vias=latched_wb is None,
@@ -398,7 +417,7 @@ def _assemble_cpu8(
         if latched_wb is None:
             nets.append(MacroNet(f"wb_{i}", wb_y[i], [wd_d[i]]))
             nets.append(MacroNet(f"rfwd_{i}", wd_q[i], [rf_wd[i]]))
-        else:
+        elif not paired:
             nets.append(MacroNet(f"wb_{i}", wb_y[i], [rf_wd[i]]))
 
     nets.extend(
@@ -432,6 +451,8 @@ def _assemble_cpu8(
             MacroNet("alu_op3", ctrl_d[_B_ALU_OP3], [alu_op_in[3]]),
         ]
     )
+    if folded:
+        nets = prewire_sign_extensions(m, nets, alub_b, alub_c, pcbr_a)
 
     reserved = io_keepout(
         input_pins=[(pin.pos, pin.signal_dir) for pin in (clk_ext, rst_ext)],
@@ -447,7 +468,8 @@ def _assemble_cpu8(
         flow_cfg = flow
     elif latched_wb is not None:
         flow_cfg = MacroFlowConfig.fast(
-            margin_schedule=((1, 0, 0, 1), (2, 1, 1, 2)), max_iters=64, max_expansions=160_000
+            margin_schedule=((1, 0, 0, 1),) if paired else ((1, 0, 0, 1), (2, 1, 1, 2)),
+            max_iters=64, max_expansions=160_000,
         )
     elif is_spacious:
         flow_cfg = MacroFlowConfig.dense(
@@ -493,6 +515,8 @@ def _assemble_cpu8(
         out_inst=out_inst,
         instruction_inst=ir_inst,
         writeback_inst=wb_inst,
+        writeback_return_inst=return_inst,
+        writeback_link_inst=link_inst,
         increment_inst=pc1_inst,
     )
     return m, info
