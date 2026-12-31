@@ -346,7 +346,7 @@ class TestRedCore8Hardware(unittest.TestCase):
         """
         runner = Cpu8Runner(src, ram_words=16)
         occ = measure_occupancy(runner.module)
-        self.assertLessEqual(occ.volume, 187_248)
+        self.assertLessEqual(occ.volume, 179_446)
         self.assertLess(occ.block_count, 51_647)
         self.assertEqual(runner.layout.increment_inst.module_name, "dense_incrementer_8")
         self.assertIsNotNone(runner.layout.writeback_return_inst)
@@ -356,6 +356,11 @@ class TestRedCore8Hardware(unittest.TestCase):
             self.assertEqual(source.offset(Direction.SOUTH, 5), sink)
         for source, sink in zip(runner.layout.rf_inst.bus_positions("rdata1"), runner.layout.alu_inst.bus_positions("a")):
             self.assertEqual(source.offset(Direction.SOUTH), sink)
+        operand_mux = runner.module.instances["alub_mux3"]
+        for source, sink in zip(operand_mux.bus_positions("y"), runner.layout.alu_inst.bus_positions("b"), strict=True):
+            self.assertEqual(source.offset(Direction.SOUTH, 3), sink)
+            for step in (1, 2):
+                self.assertEqual(runner.module.get_block(source.offset(Direction.SOUTH, step)), Block.repeater(Direction.SOUTH))
         self.assertEqual(runner.pc, 0)
         res = runner.run_until_halt(max_cycles=120, verify_against_ref=True)
         self.assertTrue(res.halted)

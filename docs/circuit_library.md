@@ -46,10 +46,12 @@ The active vertical-stack macros pack bit columns along `X` and word or operand 
 - **Dual-Read Register File (`build_dense_binary_regfile`)**: Vertical-stack register array with two independent read buses (`rdata1`, `rdata2`), single write port, and optional hardwired zero register (`zero_reg=True`, `~34.3%` occupancy at `8 x 8`).
 - **Vertical-Stack ROM (`build_dense_binary_rom`)**: Flush torch-tower NOR decoder and vertical read-bus wire-OR array (`~29.3%` occupancy at `16 x 16`).
 - **Latch and Register (`build_dense_binary_latch`, `build_dense_binary_register`)**: Compact repeater-locking data latch (`lock`, `d`, `q`) and rising-edge master-slave loadable register (`clk`, `we`, optional `rst`, `d`, `q`, `~34.6%` occupancy at 8 bits).
-- **Dense Adder and ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)** use a vertical ripple-carry core with four blocks between slices.
+- **Dense Adder and ALU (`build_dense_adder`, `build_dense_alu_core`, `build_dense_alu`)** use a vertical ripple-carry core with four blocks between bit slices.
   The eight-bit ALU fixes the crossovers between the shift stages and combines arithmetic and shift results in paired lanes.
-  The 32-bit ALU uses five fixed barrel-shift stages and four byte-wide zero detectors.
-  Its first floorplan places 75,919 blocks in `109 x 140 x 99`.
+  The 32-bit ALU places four arithmetic byte stacks beside one another using `build_folded_alu_core32` and connects their carry ports with fixed repeater descents.
+  Its five barrel-shift stages feed the result row, with four byte-wide zero detectors below it.
+  The full module places 73,297 blocks in `133 x 51 x 109`.
+  Its first floorplan placed 75,919 blocks in `109 x 140 x 99`.
   The legacy 32-bit ALU places 97,535 blocks in `107 x 50 x 151`.
 - **Folded Barrel Shifter (`build_dense_barrel_shifter`)** has fixed bypass, left-shift, and right-shift tracks with a fill input for each shift distance.
 - **Byte-Masked Word RAM (`build_dense_word_ram`)** places four byte blades on a shared word address and a delay-matched write clock.

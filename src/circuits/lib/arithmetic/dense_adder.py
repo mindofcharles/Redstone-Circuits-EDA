@@ -256,11 +256,14 @@ def _place_vertical_4tower(
         m.set_block((x, yb + 4, z), Block.solid(), net=net)
 
 
-def build_dense_alu_core(width: int = 8, *, decoded_lsb: bool = False) -> Module:
+def build_dense_alu_core(
+    width: int = 8, *, decoded_lsb: bool = False, external_carry: bool = False,
+) -> Module:
     """Build an ultra-dense ``y_pitch = 4`` vertical-stack ALU core (``ADD, SUB, XOR, OR, AND``).
 
     Control inputs (all ``signal_dir=EAST`` or ``NORTH``):
-    - ``is_sub`` (active-high): inverts ``b`` and sets ``cin = 1`` for ``SUB / SLT / SLTU``.
+    - ``is_sub`` (active-high): inverts ``b`` and supplies the initial carry for subtraction.
+    - ``cin`` (present with ``external_carry=True``): receives the carry from a lower slice.
     - ``nen_sum``, ``nen_p``, ``nen_g`` (active-low enables for ``sum``, ``a^b``, ``a&b``;
       setting ``nen_p=0, nen_g=0`` computes ``(a^b)|(a&b) = a|b``; setting all three ``1``
       forces ``y = 0`` for shift/compare wire-OR).
@@ -275,6 +278,8 @@ def build_dense_alu_core(width: int = 8, *, decoded_lsb: bool = False) -> Module
     """
     if width < 1:
         raise ValueError("width must be >= 1")
+    if decoded_lsb and external_carry:
+        raise ValueError("The decoded least-significant bit computes its own carry")
 
     lib = build_default_stdcell_library()
     ha_mod = lib.get("HA").module
@@ -293,14 +298,19 @@ def build_dense_alu_core(width: int = 8, *, decoded_lsb: bool = False) -> Module
     m.set_block((-3, 1, 4), Block.repeater(Direction.EAST, delay=1), net="is_sub")
 
     if not decoded_lsb:
-        # Drive bit-0 cin (x_off, 1, 4) from is_sub along z = 5 -> (x_off, 1, 4) DUST -> (x_off+1, 1, 4) REP(E)
-        m.allow_net_coupling("is_sub", "c_0")
-        for xx in range(-2, x_off + 1):
+        # The initial carry enters the full adder through the row at z = 5.
+        carry_net = "c_0" if external_carry else "is_sub"
+        first_x = 1 if external_carry else -2
+        if not external_carry:
+            m.allow_net_coupling(carry_net, "c_0")
+        for xx in range(first_x, x_off + 1):
             m.set_block((xx, 0, 5), Block.solid(), allow_shared_solid=True)
             if xx in (1, 3, 4):
-                m.set_block((xx, 1, 5), Block.repeater(Direction.EAST, delay=1), net="is_sub")
+                m.set_block((xx, 1, 5), Block.repeater(Direction.EAST, delay=1), net=carry_net)
             else:
-                m.set_block((xx, 1, 5), Block.dust(), net="is_sub")
+                m.set_block((xx, 1, 5), Block.dust(), net=carry_net)
+        if external_carry:
+            m.add_port("cin", (first_x, 1, 5), PortDirection.INPUT, signal_dir=Direction.EAST)
 
     for tx, tnet in ((9, "nen_p"), (17, "nen_g"), (21, "nen_sum")):
         _place_vertical_4tower(m, x=tx, z=-2, y_bot=2, num_slices=width, net=tnet)

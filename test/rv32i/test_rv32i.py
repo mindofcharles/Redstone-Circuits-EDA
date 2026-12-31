@@ -28,6 +28,7 @@ from circuits.rv32i import (
 )
 from circuits.rv32i.sw.isa import eval_alu32
 from rsceda import CircuitHarness
+from rsceda.hdl.abutment import measure_occupancy
 from rsceda.sim.types import BlockType
 
 
@@ -250,6 +251,7 @@ class TestRv32iHardwareSubmodules(unittest.TestCase):
 
     def test_dense_alu32_operations_and_open_result_pins(self) -> None:
         mod = build_dense_alu(32)
+        self.assertLess(measure_occupancy(mod).volume, 807_850)
         result = mod.buses["result"]
         for i, pos in enumerate(result.positions):
             facing = result.bit_signal_dir(i)
@@ -259,6 +261,11 @@ class TestRv32iHardwareSubmodules(unittest.TestCase):
         tb = CircuitHarness.for_module(mod, validate=True, verify_crosstalk=True)
         values = (0, 1, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x55555555, 0xAAAAAAAA, 0xFFFFFFFF)
         try:
+            tb.verify_vectors([
+                ({"a": 0x7FFFFFFF, "b": 1, "op": AluOp.SRA}, {"result": 0x3FFFFFFF, "zero": 0}),
+                ({"a": 0x80000000, "b": 1, "op": AluOp.ADD}, {"result": 0x80000001, "zero": 0}),
+                ({"a": 0x00FFFFFF, "b": 1, "op": AluOp.ADD}, {"result": 0x01000000, "zero": 0}),
+            ], max_gt=1600)
             for op in AluOp:
                 amounts = range(32) if op in (AluOp.SLL, AluOp.SRL, AluOp.SRA) else values
                 vectors = []

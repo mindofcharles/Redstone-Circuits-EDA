@@ -118,7 +118,7 @@ def build_folded_shift_stack() -> Module:
 
 
 def place_operand_face(
-    m: Module, columns: tuple[Vec3, ...]
+    m: Module, columns: tuple[Vec3, ...], *, forward_along_z: bool = False,
 ) -> tuple[list[MacroPin], list[MacroPin], list[MacroPin]]:
     """Buffer a register-file read row into the ALU and back out toward OUT."""
     inputs, drives, forwards = [], [], []
@@ -131,7 +131,7 @@ def place_operand_face(
         m.set_block(junction, Block.solid(), net=net)
         _place_repeater(m, drive, Direction.SOUTH, net)
 
-        side = Direction.EAST if bit % 2 == 0 else Direction.WEST
+        side = Direction.SOUTH if forward_along_z else (Direction.EAST if bit % 2 == 0 else Direction.WEST)
         head = place_glass_ladder(m, junction.up(), side, 2, net=net)
         forward = head.offset(Direction.NORTH)
         _place_repeater(m, forward, Direction.NORTH, net)

@@ -23,7 +23,9 @@ def place_datapath_alu(m: Module, alu: Module, rf: PlacedInstance, z: int) -> Pl
     return place_normalized(m, alu, (x, 0, z), "alu")
 
 
-def compact_datapath_flow(*, paired: bool, has_read_face: bool) -> MacroFlowConfig:
+def compact_datapath_flow(*, paired: bool, has_read_face: bool, paired_operands: bool) -> MacroFlowConfig:
+    if paired_operands:
+        return MacroFlowConfig.fast(margin_schedule=((1, 1, 0, 1),), max_iters=85, max_expansions=160_000)
     if paired and has_read_face:
         return MacroFlowConfig.fast(
             margin_schedule=((1, 0, 0, 1), (2, 1, 0, 1)), max_iters=27, max_expansions=160_000,

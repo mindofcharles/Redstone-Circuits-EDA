@@ -12,6 +12,7 @@ from circuits.lib.arithmetic.dense_shift_stack import (
     place_result_merge,
     place_shift_disable,
 )
+from circuits.lib.arithmetic.folded_alu_core import build_folded_alu_core32
 from circuits.lib.mux.dense_mux import build_dense_mux
 from circuits.stdcells.library import build_default_stdcell_library
 from rsceda.eda.compiler import compile_netlist_3d
@@ -138,8 +139,8 @@ def _add_io_repeater(
     return MacroPin(pos=pos, signal_dir=direction, cell_net=net, is_primary_io=False)
 
 
-@lru_cache(maxsize=2)
-def build_dense_alu(width: int = 8) -> Module:
+@lru_cache(maxsize=3)
+def build_dense_alu(width: int = 8, *, paired_inputs: bool = False) -> Module:
     """Build a dense ten-operation ALU for 8-bit or 32-bit operands.
 
     External ports:
@@ -148,8 +149,12 @@ def build_dense_alu(width: int = 8) -> Module:
     - ``op`` (4-bit INPUT, ``signal_dir=EAST``)
     - ``result`` (``width``-bit OUTPUT, north-facing at 8 bits and south-facing at 32 bits)
     - ``zero`` (1-bit OUTPUT)
+
+    At eight bits, ``paired_inputs`` aligns the B input above the A row on the north face.
     """
     if width == 32:
+        if paired_inputs:
+            raise ValueError("Paired ALU input rows are available at eight bits")
         return _build_wide_dense_alu()
     if width != 8:
         raise ValueError(f"build_dense_alu supports width 8 or 32, got {width}")
@@ -167,11 +172,15 @@ def build_dense_alu(width: int = 8) -> Module:
     cmp_u = _place_normalized(m, m_cmp, lo_target=(16, 33, 0), name="cmp")
     shift = m.place(build_folded_shift_stack(), at=(6, 1, 15), name="shift")
 
-    a_in_pins, a_drives, a_fanout = place_operand_face(m, shift.bus_positions("a"))
+    a_in_pins, a_drives, a_fanout = place_operand_face(
+        m, shift.bus_positions("a"), forward_along_z=paired_inputs,
+    )
     b_in_pins: list[MacroPin] = []
     op_in_pins: list[MacroPin] = []
-    for i in range(8):
-        b_in_pins.append(_add_io_repeater(m, Vec3(-1, 2 + 4 * i, 12), Direction.EAST, f"ext_b_{i}"))
+    b_direction = Direction.SOUTH if paired_inputs else Direction.EAST
+    for i, a_pin in enumerate(a_in_pins):
+        b_pos = Vec3(a_pin.pos.x, 31, -1) if paired_inputs else Vec3(-1, 2 + 4 * i, 12)
+        b_in_pins.append(_add_io_repeater(m, b_pos, b_direction, f"ext_b_{i}"))
     for k in range(4):
         op_in_pins.append(_add_io_repeater(m, Vec3(-1, 32 + 2 * k, 3), Direction.EAST, f"ext_op_{k}"))
 
@@ -240,7 +249,15 @@ def build_dense_alu(width: int = 8) -> Module:
         sh_sels = MacroPin.from_bus(shift, f"sel{distance}", m)
         if distance == 4:
             sh_sels, enable = place_shift_disable(m, sh_sels)
-            nets.append(MacroNet("is_sh", MacroPin.from_port(op_dec, "is_sh", m), [enable]))
+            shift_enable = MacroPin.from_port(op_dec, "is_sh", m)
+            if paired_inputs:
+                # A repeater prevents the longer route from feeding the decoder's dust output.
+                source = shift_enable
+                shift_enable = _add_io_repeater(
+                    m, source.pos.offset(source.signal_dir), source.signal_dir, "shift_enable",
+                )
+                m.allow_net_coupling(shift_enable.cell_net, source.cell_net)
+            nets.append(MacroNet("is_sh", shift_enable, [enable]))
         nets.append(MacroNet(f"sh{k}_sr", shs_sr[k], [sh_sels[0]]))
         nets.append(MacroNet(f"sh{k}_sl", shs_sl[k], [sh_sels[1]]))
 
@@ -257,6 +274,8 @@ def build_dense_alu(width: int = 8) -> Module:
     )
     # The second register-file read row runs immediately below operand A.
     reserved.update(Vec3(x, y, z) for x in range(3, 30) for y in range(16, 21) for z in (-1, 0))
+    if paired_inputs:
+        reserved.update(Vec3(x, y, -1) for x in range(3, 31) for y in range(14, 32))
 
     flow_res = run_macro_flow(
         m,
@@ -277,7 +296,7 @@ def build_dense_alu(width: int = 8) -> Module:
 
     m.add_bus("a", [p.pos for p in a_in_pins], PortDirection.INPUT, signal_dir=Direction.SOUTH)
     m.add_bus("a_forward", [p.pos for p in a_fanout], PortDirection.OUTPUT, signal_dir=Direction.NORTH)
-    m.add_bus("b", [p.pos for p in b_in_pins], PortDirection.INPUT, signal_dir=Direction.EAST)
+    m.add_bus("b", [p.pos for p in b_in_pins], PortDirection.INPUT, signal_dir=b_direction)
     m.add_bus("op", [p.pos for p in op_in_pins], PortDirection.INPUT, signal_dir=Direction.EAST)
     m.add_bus("result", [p.pos for p in res_out_pins], PortDirection.OUTPUT, signal_dir=Direction.NORTH)
     m.add_port("zero", zero_out_pin.pos, PortDirection.OUTPUT, signal_dir=zero_out_pin.signal_dir)
@@ -330,11 +349,11 @@ def _build_wide_dense_alu() -> Module:
     decoder_mod, compare_mod, _, byte_zero_mod = _build_alu_helper_macros()
     shift_control_mod, word_zero_mod = _build_wide_controls()
     m = Module("dense_alu_32")
-    core = _place_normalized(m, build_dense_alu_core(32, decoded_lsb=True), lo_target=(3, 1, 0), name="core")
-    shift = m.place(build_dense_barrel_shifter(32), at=(8, 3, 34), name="barrel")
-    dec = _place_normalized(m, decoder_mod, lo_target=(4, 130, 2), name="dec")
-    cmp = _place_normalized(m, compare_mod, lo_target=(23, 130, 7), name="cmp")
-    shift_control = _place_normalized(m, shift_control_mod, lo_target=(0, 2, 14), name="sh_ctl")
+    core = _place_normalized(m, build_folded_alu_core32(), lo_target=(3, 1, 0), name="core")
+    shift = m.place(build_dense_barrel_shifter(32), at=(8, 3, 44), name="barrel")
+    dec = _place_normalized(m, decoder_mod, lo_target=(4, 33, 2), name="dec")
+    cmp = _place_normalized(m, compare_mod, lo_target=(115, 36, 6), name="cmp")
+    shift_control = _place_normalized(m, shift_control_mod, lo_target=(0, 3, 30), name="sh_ctl")
 
     shift_y = MacroPin.from_bus(shift, "y", m)
     first = shift_y[0].pos
@@ -346,16 +365,12 @@ def _build_wide_dense_alu() -> Module:
         net_prefix="shift_to_out",
     )
     result, zero_taps = _place_wide_result(m, MacroPin.from_bus(mux, "y", m))
+    # Reduce zero beside and below the output row, where the shifter leaves room.
     byte_zeros = [
-        _place_normalized(m, byte_zero_mod, lo_target=(4 + 24 * i, first.y + 6, first.z + 1), name=f"zero{i}")
+        _place_normalized(m, byte_zero_mod, lo_target=(4 + 24 * i, first.y - 14, first.z + 1), name=f"zero{i}")
         for i in range(4)
     ]
-    word_zero = _place_normalized(m, word_zero_mod, lo_target=(40, first.y + 15, first.z + 2), name="zero_all")
-
-    a = [_add_io_repeater(m, Vec3(-1, 2 + 4 * i, 6), Direction.EAST, f"ext_a{i}") for i in range(32)]
-    b = [_add_io_repeater(m, Vec3(-1, 2 + 4 * i, 10), Direction.EAST, f"ext_b{i}") for i in range(32)]
-    op = [_add_io_repeater(m, Vec3(-1, 130 + 2 * i, 6), Direction.EAST, f"ext_op{i}") for i in range(4)]
-    zero = _add_io_repeater(m, Vec3(40, first.y + 20, first.z), Direction.NORTH, "zero")
+    word_zero = _place_normalized(m, word_zero_mod, lo_target=(40, first.y - 22, first.z + 2), name="zero_all")
 
     def bus(inst: PlacedInstance, name: str) -> list[MacroPin]:
         return MacroPin.from_bus(inst, name, m)
@@ -366,6 +381,17 @@ def _build_wide_dense_alu() -> Module:
     core_a, core_b, core_y = (bus(core, name) for name in ("a", "b", "y"))
     shift_data = bus(shift, "data")
     shift_amount = bus(shift_control, "amount")
+    a = [
+        _add_io_repeater(m, pin.pos.offset(Direction.WEST, 2), Direction.EAST, f"ext_a{i}")
+        for i, pin in enumerate(core_a)
+    ]
+    b = [
+        _add_io_repeater(m, pin.pos.offset(Direction.WEST, 2), Direction.EAST, f"ext_b{i}")
+        if i < len(shift_amount) or i == 31 else pin
+        for i, pin in enumerate(core_b)
+    ]
+    op = [_add_io_repeater(m, Vec3(-1, 33 + 2 * i, 6), Direction.EAST, f"ext_op{i}") for i in range(4)]
+    zero = _add_io_repeater(m, Vec3(40, first.y - 20, first.z + 14), Direction.SOUTH, "zero")
     decoder_op = bus(dec, "op")
     arithmetic = bus(mux, "a")
     nets = []
@@ -378,7 +404,9 @@ def _build_wide_dense_alu() -> Module:
             # The shared comparison control receives the operand sign bits.
             a_sinks.append(port(cmp, "a7"))
             b_sinks.append(port(cmp, "b7"))
-        nets.extend((MacroNet(f"input_a{i}", a[i], a_sinks), MacroNet(f"input_b{i}", b[i], b_sinks)))
+        nets.append(MacroNet(f"input_a{i}", a[i], a_sinks))
+        if len(b_sinks) > 1:
+            nets.append(MacroNet(f"input_b{i}", b[i], b_sinks))
         if i:
             nets.append(MacroNet(f"arith{i}", core_y[i], [arithmetic[i]]))
     for i, pin in enumerate(op):

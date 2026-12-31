@@ -8,13 +8,15 @@ This document tracks planned engineering enhancements for the `rsceda` simulator
 - Use the same placement and timing checks to establish regular operand and control paths. The fixed sign-extension taps provide a starting point for shared branches.
 - The eight-bit ALU uses fixed crossovers between its `1`, `2`, and `4` shift stages and exposes a regular result row.
   Its first operand attaches directly to the register-file read row and carries a fixed branch to the output register.
-- Align the second read row and the operand multiplexer, then shorten the result branches to writeback, memory, and program-counter selection.
+- The second read row and operand multiplexer share fixed lanes over the register file, including the split for RAM write data.
+- Shorten the ALU result branches to writeback, memory, and program-counter selection, then shrink the remaining routing corridors.
 
 ## Phase 5: Dense `RV32I` Migration and `legacy/` Retirement
 
 With `RedCore-8`, `DenseTech`, `MacroFlow`, automatic three-dimensional macro placement (`place_macros_3d`), and mixed HDL (`Design`) established, `RV32I` is the only remaining consumer of `circuits.lib.legacy`.
 
 - **32-Bit Dense Datapath Primitives** include the ten-operation ALU, the five-stage barrel shifter, and the four-lane byte-masked word RAM.
+  The arithmetic core now uses four eight-bit stacks with fixed carry links between bytes.
   The `32 x 32` dense register file passes all 1,024 simultaneous read-address combinations and accepts writes through the folded data and clock lanes.
 - **Dense Memory Datapath** connects the byte-masked RAM to the RV32I store and load aligners in `build_rv32i_dense_memory`.
   Integrate this stage with the address decoder, memory-mapped I/O, and read-only data before running the complete processor.

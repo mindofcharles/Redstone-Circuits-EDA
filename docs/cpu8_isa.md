@@ -78,7 +78,13 @@ All storage arrays (`Register`, `RegisterFile`, and `RAM`) use rising-edge maste
 The standard dense layout with 16 words each of program and data memory aligns the eight RAM read outputs with the writeback multiplexer and connects them in parallel across a four-block seam.
 
 The first register-file read row meets the operand A inputs of the arithmetic logic unit face to face.
-Each bit also feeds a fixed upward tap for the output register.
+
+The second read row passes above the register file into the operand B multiplexer, whose eight selected bits travel through matching repeater lanes to the arithmetic logic unit.
+
+The store data taps branch before the multiplexer and follow the register-file roof toward the data memory.
+
+The first operand's output-register taps rise above the second operand's lanes.
+
 Inside the arithmetic logic unit, the second and third shift stages use repeated crossovers and share a regular result row with the arithmetic core.
 
 The writeback multiplexer locks its own output repeaters so the selected value stays stable during register writes. A dedicated vertical incrementer produces `PC + 1`.
@@ -87,7 +93,9 @@ The paired return connects all eight locked outputs to the register file before 
 
 The instruction latch's lock line drives the writeback latch. The final writeback lock tap then releases the storage clock to the program counter, register file, Random-Access Memory, and output register. The register-file clock occupies its own folded lane beside the eight data lanes. Glass transitions keep these clock connections quiet during power-up.
 
-The assembler can keep the folded descent and route its upper connections when the program's routing congestion requires more space at the seam.
+When a program congests the operand links, the assembler can route the operands individually and keep the paired writeback return.
+
+The assembler can also keep the folded descent and route its upper connections when the program's routing congestion requires more space at the writeback seam.
 
 The general floorplan uses a separate writeback latch. The external clock locks both latches and a delayed commit line drives the storage blocks.
 
@@ -107,19 +115,19 @@ The whole-processor row includes all inter-module wiring; subsystem rows count t
 
 | Subsystem | Historical v1 | Historical v2 | Current (`density="dense"`) |
 | --- | ---: | ---: | ---: |
-| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **187,248 / 49,679 / 26.53%** |
+| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **179,446 / 49,647 / 27.67%** |
 | Program counter | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 | Instruction ROM | 36,480 / 6,827 / 18.71% | 26,880 / 4,612 / 17.16% | 11,137 / 3,258 / 29.25% |
 | Control | 75,816 / 11,084 / 14.62% | 108,072 / 8,520 / 7.88% | 88,752 / 4,028 / 4.54% |
 | Register file | 171,072 / 16,353 / 9.56% | 57,024 / 7,366 / 12.92% | 15,972 / 5,475 / 34.28% |
-| Arithmetic Logic Unit | 198,000 / 15,251 / 7.70% | 565,110 / 17,643 / 3.12% | 45,570 / 9,153 / 20.09% |
+| Arithmetic Logic Unit | 198,000 / 15,251 / 7.70% | 565,110 / 17,643 / 3.12% | 45,570 / 9,690 / 21.26% |
 | Data RAM | 216,384 / 24,252 / 11.21% | 43,264 / 7,855 / 18.16% | 8,120 / 5,068 / 62.41% |
 | Output register | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 
-The default dense processor measures **48 x 47 x 83** blocks along X, Y, and Z (`71.6x` smaller bounding volume than historical v1).
+The default dense processor measures **46 x 47 x 83** blocks along X, Y, and Z.
 
-The preceding `46 x 47 x 81` layout used 51,647 blocks and 18,562 PathFinder additions.
-The fixed operand row and folded arithmetic logic unit reduce those counts to 49,679 and 17,144, respectively, with a wider routing corridor for the remaining nets.
-On the benchmark clock edge, writeback lock arrives at game tick 60 and the register-file clock arrives at game tick 118, with 58 game ticks between them.
+The paired operand assembly reduces the preceding layout's bounding volume from 187,248 to 179,446 and its PathFinder additions from 17,144 to 16,047.
+
+On the benchmark clock edge, the writeback lock arrives at game tick 58 and the register-file clock arrives at game tick 126, with 68 game ticks between them.
 
 Program contents, bank counts, and `density="spacious"` change available routing space and resulting dimensions.

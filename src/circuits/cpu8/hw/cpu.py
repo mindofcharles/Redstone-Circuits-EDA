@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from circuits.cpu8.hw.context import Cpu8LayoutInfo, Cpu8Parts
 from circuits.cpu8.hw.control import (
     CTRL_ROM_WORDS,
@@ -28,8 +30,9 @@ from circuits.cpu8.hw.control import (
     _build_ctrl_gate_macros,
 )
 from circuits.cpu8.hw.datapath_routing import (
-    compact_datapath_flow, extend_write_addresses, place_datapath_alu, prewire_sign_extensions, primary_read_nets,
+    compact_datapath_flow, extend_write_addresses, place_datapath_alu, prewire_sign_extensions,
 )
+from circuits.cpu8.hw.operand_routing import build_operand_nets, place_operand_mux
 from circuits.cpu8.hw.placement import add_terminal_repeater, place_normalized, place_stacked_above
 from circuits.cpu8.hw.writeback import (
     build_latched_writeback_mux,
@@ -38,6 +41,7 @@ from circuits.cpu8.hw.writeback import (
     tap_instruction_lock,
 )
 from circuits.cpu8.hw.writeback_link import place_writeback_link
+from circuits.lib.arithmetic.dense_alu import build_dense_alu
 from circuits.lib.arithmetic.dense_incrementer import build_dense_incrementer
 from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
 from circuits.lib.mux.dense_mux import build_dense_mux
@@ -120,10 +124,13 @@ def build_cpu8(
         # Raise the RAM input row so the output latch can sit lower.
         latched_wb = build_latched_writeback_mux(build_dense_mux(4, 8, input_order=(0, 2, 1, 3)))
         if latched_wb is not None:
-            for return_style in ("paired", "folded", "routed"):
+            for return_style in ("paired_operands", "paired", "folded", "routed"):
                 try:
+                    candidate = parts
+                    if return_style == "paired_operands":
+                        candidate = replace(parts, alu=build_dense_alu(8, paired_inputs=True))
                     return _assemble_cpu8(
-                        parts, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb, return_style=return_style
+                        candidate, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb, return_style=return_style
                     )
                 except (CollisionError, CrosstalkError, _LayoutRoutingError):
                     continue
@@ -141,7 +148,8 @@ def _assemble_cpu8(
     return_style: str = "routed",
 ) -> tuple[Module, Cpu8LayoutInfo]:
     folded = return_style != "routed"
-    paired = return_style == "paired"
+    paired_operands = return_style == "paired_operands"
+    paired = paired_operands or return_style == "paired"
     rom_ab = eff_rom_words.bit_length() - 1
     ram_ab = ram_words.bit_length() - 1
 
@@ -205,9 +213,12 @@ def _assemble_cpu8(
             raise _LayoutRoutingError("RAM and writeback mux pin rows do not match")
         wd_inst = wb_inst
 
-    npc_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, lower_mux_south + mux_z_gap), "npc_mux4")
+    npc_z = lower_mux_south + (1 if paired_operands else mux_z_gap)
+    npc_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, npc_z), "npc_mux4")
     _, npc_hi = npc_inst.bounds()
-    if latched_wb is None:
+    if paired_operands:
+        alub_inst = place_operand_mux(m, parts.mux3, rf_inst)
+    elif latched_wb is None:
         alub_inst = place_stacked_above(
             m, parts.mux3, 0, lower_mux_top, z_s3, "alub_mux3", min_gap=3 if is_spacious else 0
         )
@@ -293,7 +304,6 @@ def _assemble_cpu8(
         commit_out = MacroPin.from_port(wb_inst, "commit", m)
 
     pc_d = MacroPin.from_bus(pc_inst, "d", m)
-    out_d = MacroPin.from_bus(out_inst, "d", m)
     rom_addr = MacroPin.from_bus(rom_inst, "addr", m)
     rom_data = MacroPin.from_bus(rom_inst, "data", m)
     ir_d = MacroPin.from_bus(ir_inst, "d", m)
@@ -306,20 +316,15 @@ def _assemble_cpu8(
     rf_wd = MacroPin.from_bus(return_inst, "data", m) if return_inst else MacroPin.from_bus(rf_inst, "wdata", m)
     if folded:
         rf_wa = extend_write_addresses(m, rf_wa)
-    rf_rd1 = MacroPin.from_bus(rf_inst, "rdata1", m)
-    rf_rd2 = MacroPin.from_bus(rf_inst, "rdata2", m)
     ram_addr = MacroPin.from_bus(ram_inst, "addr", m)
-    ram_wd = MacroPin.from_bus(ram_inst, "wdata", m)
     ram_rd = MacroPin.from_bus(ram_inst, "rdata", m)
     pc1_a = MacroPin.from_bus(pc1_inst, "a", m)
     pc1_s = MacroPin.from_bus(pc1_inst, "sum", m)
     pcbr_a = MacroPin.from_bus(pcbr_inst, "a", m)
     pcbr_b = MacroPin.from_bus(pcbr_inst, "b", m)
     pcbr_s = MacroPin.from_bus(pcbr_inst, "sum", m)
-    alub_a = MacroPin.from_bus(alub_inst, "a", m)
     alub_b = MacroPin.from_bus(alub_inst, "b", m)
     alub_c = MacroPin.from_bus(alub_inst, "c", m)
-    alub_y = MacroPin.from_bus(alub_inst, "y", m)
     alub_sel = MacroPin.from_bus(alub_inst, "sel", m)
     npc_a = MacroPin.from_bus(npc_inst, "a", m)
     npc_b = MacroPin.from_bus(npc_inst, "b", m)
@@ -336,9 +341,7 @@ def _assemble_cpu8(
     link_inst = place_writeback_link(m, wb_y, rf_wd) if paired else None
     if paired and link_inst is None:
         raise _LayoutRoutingError("Writeback return pins do not match the paired tracks")
-    alu_a = MacroPin.from_bus(alu_inst, "a", m)
-    alu_a_forward = MacroPin.from_bus(alu_inst, "a_forward", m) if has_read_face else [None] * 8
-    alu_b = MacroPin.from_bus(alu_inst, "b", m)
+    operand_nets = build_operand_nets(m, rf_inst, alub_inst, alu_inst, ram_inst, out_inst, paired=paired_operands)
     alu_op_in = MacroPin.from_bus(alu_inst, "op", m)
     alu_res = MacroPin.from_bus(alu_inst, "result", m)
     ctrl_opc = MacroPin.from_bus(ctrl_inst, "addr", m)
@@ -402,9 +405,7 @@ def _assemble_cpu8(
         nets.append(MacroNet(f"inst_{i}", ir_q[i], sinks))
 
     for i in range(8):
-        nets.extend(primary_read_nets(m, i, rf_rd1[i], alu_a[i], alu_a_forward[i], out_d[i]))
-        nets.append(MacroNet(f"rd2_{i}", rf_rd2[i], [alub_a[i], ram_wd[i]]))
-        nets.append(MacroNet(f"alub_{i}", alub_y[i], [alu_b[i]]))
+        nets.extend(operand_nets[i])
         res_sinks = [wb_a[i], npc_d[i]]
         if i < ram_ab:
             res_sinks.append(ram_addr[i])
@@ -469,7 +470,7 @@ def _assemble_cpu8(
     if flow is not None:
         flow_cfg = flow
     elif latched_wb is not None:
-        flow_cfg = compact_datapath_flow(paired=paired, has_read_face=has_read_face)
+        flow_cfg = compact_datapath_flow(paired=paired, has_read_face=has_read_face, paired_operands=paired_operands)
     elif is_spacious:
         flow_cfg = MacroFlowConfig.dense(
             margin_schedule=((3, 2, 3, 2), (4, 3, 4, 2)),
