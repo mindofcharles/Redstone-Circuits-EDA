@@ -39,3 +39,37 @@ The processor uses a single-cycle Harvard datapath built from reusable modules i
 - **Control Unit (`circuits.rv32i.hw.control`)**: Multi-deck micro-ROMs (`col_pitch = 4`) indexed by `inst[6:2]`, `funct3`, upper address bits, and byte-mask keys, combined with `inst[30]`, Arithmetic Logic Unit branch flags (`zero`, `result[0]`), reset gating, and memory-mapped address decoding.
 - **Register File and Arithmetic Logic Unit**: Directly reuses vertically stacked four-deck `build_register_file(32, 32, zero_reg=True, layout=...)` (`408 x 48 x 86` in compact mode, enforcing `x0 == 0` in hardware) and `build_alu(32, layout=...)` (`107 x 50 x 151` in compact mode with a unified nine-block-tall seven-operation core, two-tier glass-diode control PLA, hold-bypass three-floor S-folded unidirectional shifters, and a seven-block-wide switchback output shaft, supporting all ten RISC-V operations).
 - **Byte-Addressable Data Memory (`circuits.rv32i.hw.mem_align`, `circuits.rv32i.hw.load_align`)**: Uses four parallel vertically stacked eight-bit `RAM` banks (`Bank0` through `Bank3`) sharing word address `addr[..:2]` with per-bank write enables generated from `addr[1:0]` and `funct3`, paired with four-floor vertical bit-slice `StoreAlign` byte replication and `LoadAlign` byte/halfword extraction and sign/zero extension.
+
+## Dense Datapath Stages
+
+`build_rv32i_dense_execute` assembles the 32-register file, operand selectors, folded arithmetic logic unit, and writeback selector into a clocked register-to-register loop.
+
+The two operand words use separate parallel tracks over the register-file roof and descend beside the four arithmetic banks.
+
+The writeback selector captures an arithmetic, load, or link value on `lock`, then releases a write edge from its final lock tap.
+
+The stage also exposes the arithmetic result, zero flag, and raw second-register value for address generation, branch evaluation, and stores.
+
+`build_rv32i_dense_memory_map` uses the same upper address bits as the complete processor to select RAM, optional read-only data, UART stores, and finisher stores.
+
+The word address and byte offset enter on separate buses, and `funct3` controls both byte writes and load alignment.
+
+RAM and read-only data share one load aligner, and `io_we` and `halt_set` feed the processor's output and halt registers.
+
+`build_rv32i_dense_datapath` sends the ALU address and second register value to memory and returns the aligned load word to writeback.
+
+The compact placement overlaps the load-aligner end of the memory module with the execution footprint.
+
+Parallel launch lanes carry the load word across the memory face, and a raised connector leaves the neighboring link address accessible.
+
+The integration test drives the selectors and RAM and register commit edges directly. It executes a word store, a word reload, a signed byte load, and a load from read-only data.
+
+| Stage | Dimensions in blocks | Placed blocks |
+| --- | ---: | ---: |
+| Dense execution and writeback | 136 x 97 x 181 | 202,019 |
+| Dense memory map with 32 RAM words and four read-only words | 240 x 102 x 188 | 102,207 |
+| Joined datapath with the same RAM and read-only data | 351 x 103 x 190 | 340,783 |
+
+The stage tests exercise cross-byte carry, shifts, register zero, byte and halfword writes, signed loads, and memory-mapped store selection.
+
+Integration with instruction fetch, program-counter sequencing, and processor control is tracked in the dense migration roadmap.

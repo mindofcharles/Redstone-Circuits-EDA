@@ -89,11 +89,19 @@ Inside the arithmetic logic unit, the second and third shift stages use repeated
 
 The writeback multiplexer locks its own output repeaters so the selected value stays stable during register writes. A dedicated vertical incrementer produces `PC + 1`.
 
+The next-PC multiplexer faces the ALU and receives its indirect-jump input over eight parallel roof lanes.
+
+The same ALU outputs provide buffered taps for writeback and the RAM address, and bit zero has a fixed branch to the comparison control.
+
+The incrementer splits each sequential address bit toward the next-PC and link-address inputs, while the branch adder runs its eight sums along a shared face toward the selector.
+
 The paired return connects all eight locked outputs to the register file before PathFinder runs. Each pair shares the same two staggered tracks, with matched repeater delay through the four-block lateral jog. The register file receives the data through four-deep folded descents with 18 blocks of vertical drop. The high bits of sign-extended operands share local tap rows or a vertical glass ladder.
 
 The instruction latch's lock line drives the writeback latch. The final writeback lock tap then releases the storage clock to the program counter, register file, Random-Access Memory, and output register. The register-file clock occupies its own folded lane beside the eight data lanes. Glass transitions keep these clock connections quiet during power-up.
 
-When a program congests the operand links, the assembler can route the operands individually and keep the paired writeback return.
+When a program congests the result lanes, the assembler can fall back to the paired operand layout.
+
+When the operand links also require more space, the assembler can route the operands individually and keep the paired writeback return.
 
 The assembler can also keep the folded descent and route its upper connections when the program's routing congestion requires more space at the writeback seam.
 
@@ -115,7 +123,7 @@ The whole-processor row includes all inter-module wiring; subsystem rows count t
 
 | Subsystem | Historical v1 | Historical v2 | Current (`density="dense"`) |
 | --- | ---: | ---: | ---: |
-| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **179,446 / 49,647 / 27.67%** |
+| Whole processor | 13,410,756 / 266,166 / 1.98% | 4,372,128 / 187,365 / 4.29% | **171,810 / 49,934 / 29.06%** |
 | Program counter | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 | Instruction ROM | 36,480 / 6,827 / 18.71% | 26,880 / 4,612 / 17.16% | 11,137 / 3,258 / 29.25% |
 | Control | 75,816 / 11,084 / 14.62% | 108,072 / 8,520 / 7.88% | 88,752 / 4,028 / 4.54% |
@@ -124,10 +132,12 @@ The whole-processor row includes all inter-module wiring; subsystem rows count t
 | Data RAM | 216,384 / 24,252 / 11.21% | 43,264 / 7,855 / 18.16% | 8,120 / 5,068 / 62.41% |
 | Output register | 3,472 / 605 / 17.43% | 6,930 / 743 / 10.72% | 900 / 311 / 34.56% |
 
-The default dense processor measures **46 x 47 x 83** blocks along X, Y, and Z.
+The default dense processor measures **45 x 46 x 83** blocks along X, Y, and Z.
 
-The paired operand assembly reduces the preceding layout's bounding volume from 187,248 to 179,446 and its PathFinder additions from 17,144 to 16,047.
+The result assembly reduces the preceding layout's bounding volume from 179,446 to 171,810 and its PathFinder additions from 16,047 to 15,804.
 
-On the benchmark clock edge, the writeback lock arrives at game tick 58 and the register-file clock arrives at game tick 126, with 68 game ticks between them.
+The fixed lanes increase the total block count from 49,647 to 49,934.
+
+On the benchmark clock edge, the writeback lock arrives at game tick 72 and the register-file clock arrives at game tick 132, with 60 game ticks between them.
 
 Program contents, bank counts, and `density="spacious"` change available routing space and resulting dimensions.

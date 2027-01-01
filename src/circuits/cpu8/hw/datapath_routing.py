@@ -23,9 +23,12 @@ def place_datapath_alu(m: Module, alu: Module, rf: PlacedInstance, z: int) -> Pl
     return place_normalized(m, alu, (x, 0, z), "alu")
 
 
-def compact_datapath_flow(*, paired: bool, has_read_face: bool, paired_operands: bool) -> MacroFlowConfig:
-    if paired_operands:
+def compact_datapath_flow(*, return_style: str, has_read_face: bool) -> MacroFlowConfig:
+    if return_style == "paired_results":
+        return MacroFlowConfig.fast(margin_schedule=((1, 0, 0, 1),), max_iters=66, max_expansions=160_000)
+    if return_style == "paired_operands":
         return MacroFlowConfig.fast(margin_schedule=((1, 1, 0, 1),), max_iters=85, max_expansions=160_000)
+    paired = return_style == "paired"
     if paired and has_read_face:
         return MacroFlowConfig.fast(
             margin_schedule=((1, 0, 0, 1), (2, 1, 0, 1)), max_iters=27, max_expansions=160_000,
@@ -33,6 +36,18 @@ def compact_datapath_flow(*, paired: bool, has_read_face: bool, paired_operands:
     return MacroFlowConfig.fast(
         margin_schedule=((1, 0, 0, 1),) if paired else ((1, 0, 0, 1), (2, 1, 1, 2)),
         max_iters=64, max_expansions=160_000,
+    )
+
+
+def general_datapath_flow(*, spacious: bool, standard_memory: bool) -> MacroFlowConfig:
+    if spacious:
+        return MacroFlowConfig.dense(
+            margin_schedule=((3, 2, 3, 2), (4, 3, 4, 2)), max_expansions=320_000,
+        )
+    if standard_memory:
+        return MacroFlowConfig.dense()
+    return MacroFlowConfig.dense(
+        margin_schedule=((2, 1, 1, 2), (3, 2, 2, 2), (4, 2, 3, 2), (5, 3, 4, 2)),
     )
 
 

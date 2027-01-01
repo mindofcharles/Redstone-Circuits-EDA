@@ -30,10 +30,11 @@ from circuits.cpu8.hw.control import (
     _build_ctrl_gate_macros,
 )
 from circuits.cpu8.hw.datapath_routing import (
-    compact_datapath_flow, extend_write_addresses, place_datapath_alu, prewire_sign_extensions,
+    compact_datapath_flow, extend_write_addresses, general_datapath_flow, place_datapath_alu, prewire_sign_extensions,
 )
 from circuits.cpu8.hw.operand_routing import build_operand_nets, place_operand_mux
 from circuits.cpu8.hw.placement import add_terminal_repeater, place_normalized, place_stacked_above
+from circuits.cpu8.hw.result_routing import place_result_selector, prewire_result_paths
 from circuits.cpu8.hw.writeback import (
     build_latched_writeback_mux,
     place_ram_writeback,
@@ -124,10 +125,10 @@ def build_cpu8(
         # Raise the RAM input row so the output latch can sit lower.
         latched_wb = build_latched_writeback_mux(build_dense_mux(4, 8, input_order=(0, 2, 1, 3)))
         if latched_wb is not None:
-            for return_style in ("paired_operands", "paired", "folded", "routed"):
+            for return_style in ("paired_results", "paired_operands", "paired", "folded", "routed"):
                 try:
                     candidate = parts
-                    if return_style == "paired_operands":
+                    if return_style in ("paired_results", "paired_operands"):
                         candidate = replace(parts, alu=build_dense_alu(8, paired_inputs=True))
                     return _assemble_cpu8(
                         candidate, eff_rom_words, ram_words, density, flow, latched_wb=latched_wb, return_style=return_style
@@ -148,7 +149,8 @@ def _assemble_cpu8(
     return_style: str = "routed",
 ) -> tuple[Module, Cpu8LayoutInfo]:
     folded = return_style != "routed"
-    paired_operands = return_style == "paired_operands"
+    paired_results = return_style == "paired_results"
+    paired_operands = paired_results or return_style == "paired_operands"
     paired = paired_operands or return_style == "paired"
     rom_ab = eff_rom_words.bit_length() - 1
     ram_ab = ram_words.bit_length() - 1
@@ -214,7 +216,10 @@ def _assemble_cpu8(
         wd_inst = wb_inst
 
     npc_z = lower_mux_south + (1 if paired_operands else mux_z_gap)
-    npc_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, npc_z), "npc_mux4")
+    if paired_results:
+        npc_inst = place_result_selector(m, parts.mux4, rf_inst)
+    else:
+        npc_inst = place_normalized(m, parts.mux4, (0, y_mux_bot, npc_z), "npc_mux4")
     _, npc_hi = npc_inst.bounds()
     if paired_operands:
         alub_inst = place_operand_mux(m, parts.mux3, rf_inst)
@@ -228,17 +233,19 @@ def _assemble_cpu8(
     pc1_inst = place_normalized(
         m,
         parts.adder if latched_wb is None else build_dense_incrementer(8),
-        (rf_hi.x + (4 if is_spacious else 2), 1, z_s3 + 5),
+        (rf_hi.x + (4 if is_spacious else 2 + int(paired_results)), 1, z_s3 + 5),
         "pc1_add",
         rot_cw=3,
-        mirror_z=True,
+        mirror_z=not paired_results,
     )
     _, pc1_hi = pc1_inst.bounds()
     br_y = max(pc1_hi.y + (3 if is_spacious else 2), lower_mux_top - 1)
+    br_x = rf_hi.x + (2 if paired_results else (3 if is_spacious else 1))
+    br_z = lower_mux_south + (-5 if paired_results else (3 if is_spacious else 2) - 2 * int(paired))
     br_inst = place_normalized(
         m,
         parts.branch_control,
-        (rf_hi.x + (3 if is_spacious else 1), br_y, lower_mux_south + (3 if is_spacious else 2) - 2 * int(paired)),
+        (br_x, br_y, br_z),
         "ctrl_br",
     )
     _, br_hi = br_inst.bounds()
@@ -248,7 +255,8 @@ def _assemble_cpu8(
     alu_width = alu_hi.x - alu_lo.x + 1
     branch_x = max(pc1_hi.x + (2 if is_spacious else 1), alu_width + (3 if is_spacious else 2))
     z_pcbr = max(pc1_hi.z + (1 if is_spacious else -1), npc_hi.z + (5 if is_spacious else 4))
-    pcbr_inst = place_normalized(m, parts.adder, (branch_x, 1, z_pcbr), "pcbr_add", rot_cw=1)
+    branch_pos = (rf_hi.x + 6, 1, rf_hi.z - 5) if paired_results else (branch_x, 1, z_pcbr)
+    pcbr_inst = place_normalized(m, parts.adder, branch_pos, "pcbr_add", rot_cw=1, mirror_z=paired_results)
     if latched_wb is None:
         pc1_cin = MacroPin.from_port(pc1_inst, "cin", m)
         m.set_block(pc1_cin.pos.offset(pc1_cin.signal_dir.opposite), Block.redstone_block(), net="pc1_one")
@@ -256,7 +264,7 @@ def _assemble_cpu8(
             m.allow_net_coupling("pc1_one", pc1_cin.cell_net)
     z_s4 = max(
         rf_hi.z + slab_gap - int(folded) - int(paired),
-        npc_hi.z + slab_gap,
+        npc_hi.z + (1 if paired_results else slab_gap),
         br_hi.z + (slab_gap if is_spacious else 2),
     )
     alu_inst = place_datapath_alu(m, parts.alu, rf_inst, z_s4)
@@ -456,6 +464,8 @@ def _assemble_cpu8(
     )
     if folded:
         nets = prewire_sign_extensions(m, nets, alub_b, alub_c, pcbr_a)
+    if paired_results:
+        nets = prewire_result_paths(m, nets, alu_inst, npc_inst, pc1_inst, pcbr_inst, br_inst)
 
     reserved = io_keepout(
         input_pins=[(pin.pos, pin.signal_dir) for pin in (clk_ext, rst_ext)],
@@ -470,22 +480,10 @@ def _assemble_cpu8(
     if flow is not None:
         flow_cfg = flow
     elif latched_wb is not None:
-        flow_cfg = compact_datapath_flow(paired=paired, has_read_face=has_read_face, paired_operands=paired_operands)
-    elif is_spacious:
-        flow_cfg = MacroFlowConfig.dense(
-            margin_schedule=((3, 2, 3, 2), (4, 3, 4, 2)),
-            max_expansions=320_000,
-        )
-    elif eff_rom_words == 16 and ram_words == 16 and not ram_is_wide:
-        flow_cfg = MacroFlowConfig.dense()
+        flow_cfg = compact_datapath_flow(return_style=return_style, has_read_face=has_read_face)
     else:
-        flow_cfg = MacroFlowConfig.dense(
-            margin_schedule=(
-                (2, 1, 1, 2),
-                (3, 2, 2, 2),
-                (4, 2, 3, 2),
-                (5, 3, 4, 2),
-            )
+        flow_cfg = general_datapath_flow(
+            spacious=is_spacious, standard_memory=eff_rom_words == ram_words == 16 and not ram_is_wide,
         )
 
     flow_res = run_macro_flow(m, nets, config=flow_cfg, keepout=reserved)

@@ -346,7 +346,7 @@ class TestRedCore8Hardware(unittest.TestCase):
         """
         runner = Cpu8Runner(src, ram_words=16)
         occ = measure_occupancy(runner.module)
-        self.assertLessEqual(occ.volume, 179_446)
+        self.assertLessEqual(occ.volume, 171_810)
         self.assertLess(occ.block_count, 51_647)
         self.assertEqual(runner.layout.increment_inst.module_name, "dense_incrementer_8")
         self.assertIsNotNone(runner.layout.writeback_return_inst)

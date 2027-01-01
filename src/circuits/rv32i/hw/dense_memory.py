@@ -11,6 +11,18 @@ from rsceda.hdl.keepout import io_keepout
 from rsceda.hdl.module import Module, PlacedInstance
 
 
+def _place_store_and_ram(m: Module, ram_words: int) -> tuple[PlacedInstance, PlacedInstance, list[MacroNet]]:
+    store = m.place(build_rv32i_store_align(), name="store")
+    ram = m.place(build_dense_word_ram(ram_words), at=(store.bounds()[1].x + 12, 0, 0), name="word_ram")
+    outputs = [pin for byte in range(4) for pin in MacroPin.from_bus(store, f"bank{byte}", m)]
+    inputs = MacroPin.from_bus(ram, "wdata", m)
+    nets = [
+        MacroNet(f"store_{i}", source, [sink])
+        for i, (source, sink) in enumerate(zip(outputs, inputs, strict=True))
+    ]
+    return store, ram, nets
+
+
 def build_rv32i_dense_memory(ram_words: int = 32) -> Module:
     """Connect RV32I store and load alignment to independently writable bytes.
 
@@ -21,18 +33,12 @@ def build_rv32i_dense_memory(ram_words: int = 32) -> Module:
     two low address bits and selects the aligned ``data`` output.
     """
     m = Module("rv32i_dense_memory")
-    store = m.place(build_rv32i_store_align(), name="store")
-    ram = m.place(build_dense_word_ram(ram_words), at=(store.bounds()[1].x + 12, 0, 0), name="word_ram")
+    store, ram, nets = _place_store_and_ram(m, ram_words)
     load = m.place(build_rv32i_load_align(), at=(ram.bounds()[1].x + 8, 0, 0), name="load")
 
     def pins(instance: PlacedInstance, name: str) -> list[MacroPin]:
         return MacroPin.from_bus(instance, name, m)
 
-    store_pins = [p for byte in range(4) for p in pins(store, f"bank{byte}")]
-    nets = [
-        MacroNet(f"store_{i}", source, [sink])
-        for i, (source, sink) in enumerate(zip(store_pins, pins(ram, "wdata"), strict=True))
-    ]
     nets.extend(
         MacroNet(f"load_{i}", source, [sink])
         for i, (source, sink) in enumerate(zip(pins(ram, "rdata"), pins(load, "raw"), strict=True))
