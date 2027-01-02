@@ -2,130 +2,191 @@
 
 from __future__ import annotations
 
-from circuits.lib.common.gates import build_and_gate
-from circuits.lib.legacy.memory import build_rom
+from functools import lru_cache
+
+from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
 from circuits.rv32i.hw.slice_mux import (
     SliceGate,
     SliceShift,
     build_vertical_gate_and_merge,
     build_vertical_input_stage,
 )
+from circuits.stdcells.library import build_default_stdcell_library
+from rsceda.eda.compiler import compile_netlist_3d
+from rsceda.eda.config import MacroFlowConfig
+from rsceda.eda.macro_flow import run_macro_flow
+from rsceda.eda.macro_router import MacroNet, MacroPin
+from rsceda.eda.netlist import Netlist
+from rsceda.hdl.keepout import io_keepout
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
 from rsceda.sim.types import Block, ComparatorMode, Direction, Vec3
 
 
-def _lift_rom_bit_to_y1(m: Module, p: Vec3, src_net: str, net: str) -> Vec3:
-    """Step a South-facing ROM data bit at y=0 up to y=1 at ``z = p.z + 3``."""
-    m.set_block((p.x, -1, p.z + 1), Block.solid(), allow_shared_solid=True)
-    m.set_block((p.x, 0, p.z + 1), Block.repeater(Direction.SOUTH, delay=1), net=net)
-    m.allow_net_coupling(src_net, net)
-    m.set_block((p.x, -1, p.z + 2), Block.solid(), allow_shared_solid=True)
-    m.set_block((p.x, 0, p.z + 2), Block.dust(), net=net)
-    m.set_block((p.x, 0, p.z + 3), Block.glass())
-    m.set_block((p.x, 1, p.z + 3), Block.dust(), net=net)
-    return Vec3(p.x, 1, p.z + 3)
+@lru_cache(maxsize=1)
+def _build_b1_gate_macro() -> Module:
+    """Synthesize the 3-cell halfword/word byte-1 enable combiner."""
+    lib = build_default_stdcell_library()
+    nl = Netlist("la_b1_gate")
+    [is_lhh] = nl.add_input("is_lhh", 1)
+    [is_lw] = nl.add_input("is_lw", 1)
+    [bo_lt2] = nl.add_input("bo_lt2", 1)
+    [bo_ge2] = nl.add_input("bo_ge2", 1)
+    lh_lo = nl.gate("AND2", a=is_lhh, b=bo_lt2, name="lh_lo")
+    b1_lo = nl.gate("OR2", a=is_lw, b=lh_lo, name="b1_lo")
+    b1_hi = nl.gate("AND2", a=is_lhh, b=bo_ge2, name="b1_hi")
+    nl.add_output("b1_lo", b1_lo)
+    nl.add_output("b1_hi", b1_hi)
+    return compile_netlist_3d(
+        nl, lib, box=(9, 6, 6), io_layout="free_4face", tighten=False, optimize_glass=False
+    ).module
 
 
-def _jump_south_over_z14(
+def _attach_load_ctrl_decoder(
     m: Module,
     *,
-    out_pos: Vec3,
-    src_net: str,
-    net: str,
-    z_turn: int,
-    target_x: int,
-) -> None:
-    """Jump AND gate output South over z=-14 on y=3, drop to y=1 at z_turn, and run West to target_x."""
-    m.set_block((out_pos.x + 1, 0, out_pos.z), Block.solid(), allow_shared_solid=True)
-    m.set_block((out_pos.x + 1, 1, out_pos.z), Block.repeater(Direction.EAST, delay=1), net=net)
-    m.allow_net_coupling(src_net, net)
-    jx = out_pos.x + 2
-    m.set_block((jx, 0, out_pos.z), Block.solid(), allow_shared_solid=True)
-    m.set_block((jx, 1, out_pos.z), Block.dust(), net=net)
-    m.set_block((jx, 1, out_pos.z + 1), Block.glass())
-    m.set_block((jx, 2, out_pos.z + 1), Block.dust(), net=net)
-    for z in (-15, -14):
-        m.set_block((jx, 2, z), Block.glass())
-        m.set_block((jx, 3, z), Block.dust(), net=net)
-    m.set_block((jx, 2, -13), Block.solid(), net=net)
-    m.set_block((jx, 3, -13), Block.dust(), net=net)
-    m.set_block((jx, 1, -12), Block.solid(), net=net)
-    m.set_block((jx, 2, -12), Block.dust(), net=net)
-    m.set_block((jx, 0, -11), Block.solid(), allow_shared_solid=True)
-    m.set_block((jx, 1, -11), Block.dust(), net=net)
-    if z_turn > -11:
-        route_straight(m, (jx, 1, -10), Direction.SOUTH, z_turn - (-10), repeater_interval=9, dust_since_refresh=9, net=net)
-    if jx > target_x:
-        route_straight(m, (jx - 1, 1, z_turn), Direction.WEST, (jx - 1) - target_x, repeater_interval=9, dust_since_refresh=9, net=net)
-    if -6 >= z_turn + 1:
-        route_straight(m, (target_x, 1, z_turn + 1), Direction.SOUTH, -6 - (z_turn + 1), repeater_interval=9, dust_since_refresh=9, net=net)
-    m.set_block((target_x, 0, -5), Block.solid(), allow_shared_solid=True)
-    m.set_block((target_x, 1, -5), Block.repeater(Direction.SOUTH, delay=1), net=net)
+    en_col_xs: list[int],
+    x_comp: int,
+) -> tuple[Vec3, ...]:
+    """Attach dense binary ROMs + 3-cell combiner North of z = -5 driving enables and sign disables."""
+    bo_words = [(1 << bo) | ((1 << 4) if bo < 2 else (1 << 5)) for bo in range(4)]
+    f3_words = []
+    for f3 in range(8):
+        bits = 0
+        if f3 in (1, 5):
+            bits |= 1 << 0  # is_lhh
+        if f3 == 2:
+            bits |= 1 << 1  # is_lw
+        if f3 != 0:
+            bits |= 1 << 2  # dis_lb
+        if f3 != 1:
+            bits |= 1 << 3  # dis_lh
+        f3_words.append(bits)
+
+    bo_unit = build_dense_binary_rom(bo_words, 6, banks=1)
+    f3_unit = build_dense_binary_rom(f3_words, 4, banks=2)
+    gate_unit = _build_b1_gate_macro()
+
+    bo_b = bo_unit.bounds()
+    f3_b = f3_unit.bounds()
+    g_b = gate_unit.bounds()
+    assert bo_b is not None and f3_b is not None and g_b is not None
+
+    x0 = en_col_xs[0] - 2
+    sub = Module("la_ctrl_decoder")
+    z_rom_south = -14
+    bo_rom = sub.place(bo_unit, at=(2 - bo_b[0].x, 0, z_rom_south - bo_b[1].z), name="bo_rom")
+    _, bo_hi = bo_rom.bounds()
+    gate = sub.place(gate_unit, at=(bo_hi.x + 4 - g_b[0].x, 2, z_rom_south - g_b[1].z), name="b1_gate")
+    _, g_hi = gate.bounds()
+    f3_rom = sub.place(f3_unit, at=(g_hi.x + 4 - f3_b[0].x, 2, z_rom_south - f3_b[1].z), name="f3_rom")
+
+    bo_data = MacroPin.from_bus(bo_rom, "data", sub)
+    f3_data = MacroPin.from_bus(f3_rom, "data", sub)
+    raw_ctrl_sinks = MacroPin.from_bus(bo_rom, "addr", sub) + MacroPin.from_bus(f3_rom, "addr", sub)
+
+    # Expose a clean pitch-2 SOUTH-facing input panel North of both ROMs so callers avoid pitch-1 congestion.
+    z_panel = min(bo_rom.bounds()[0].z, f3_rom.bounds()[0].z) - 5
+    panel_x0 = bo_rom.bounds()[0].x + 2
+    ctrl_pins: list[MacroPin] = []
+    panel_nets: list[MacroNet] = []
+    for i, sink in enumerate(raw_ctrl_sinks):
+        px = panel_x0 + 2 * i
+        pnet = f"ctrl_in_{i}"
+        sub.set_block((px, 0, z_panel), Block.glass())
+        sub.set_block((px, 1, z_panel), Block.repeater(Direction.SOUTH, delay=1), net=pnet)
+        src = MacroPin(Vec3(px, 1, z_panel), Direction.SOUTH, pnet)
+        ctrl_pins.append(src)
+        panel_nets.append(MacroNet(pnet, src, [sink]))
+
+    sinks: list[MacroPin] = []
+    for r, xr in enumerate(en_col_xs):
+        lx = xr - x0
+        out_net = f"en_{r}"
+        sub.set_block((lx, 0, -5), Block.solid(), allow_shared_solid=True)
+        sub.set_block((lx, 1, -5), Block.repeater(Direction.SOUTH, delay=1), net=out_net)
+        sinks.append(MacroPin(Vec3(lx, 1, -5), Direction.SOUTH, out_net))
+
+    # Sign-extension disable entry repeaters at z = -5 feeding straight South into _wire_sign_extension.
+    dis_specs = ((x_comp - x0, 5, "dis_lb"), (x_comp + 2 - x0, 7, "dis_lh"))
+    dis_sinks: list[MacroPin] = []
+    for lx, ly, dnet in dis_specs:
+        sub.set_block((lx, ly - 1, -5), Block.glass())
+        sub.set_block((lx, ly, -5), Block.repeater(Direction.SOUTH, delay=1), net=dnet)
+        dis_sinks.append(MacroPin(Vec3(lx, ly, -5), Direction.SOUTH, dnet))
+
+    nets = panel_nets + [
+        MacroNet(f"bo_{r}", bo_data[r], [sinks[r]]) for r in range(4)
+    ] + [
+        MacroNet("bo_lt2", bo_data[4], [MacroPin.from_port(gate, "bo_lt2", sub)]),
+        MacroNet("bo_ge2", bo_data[5], [MacroPin.from_port(gate, "bo_ge2", sub)]),
+        MacroNet("is_lhh", f3_data[0], [MacroPin.from_port(gate, "is_lhh", sub)]),
+        MacroNet("is_lw", f3_data[1], [MacroPin.from_port(gate, "is_lw", sub), sinks[6]]),
+        MacroNet("b1_lo", MacroPin.from_port(gate, "b1_lo", sub), [sinks[4]]),
+        MacroNet("b1_hi", MacroPin.from_port(gate, "b1_hi", sub), [sinks[5]]),
+        MacroNet("dis_lb", f3_data[2], [dis_sinks[0]]),
+        MacroNet("dis_lh", f3_data[3], [dis_sinks[1]]),
+    ]
+
+    sub_lo, sub_hi = sub.bounds()
+    keepout = io_keepout(
+        input_pins=[(p.pos, p.signal_dir) for p in ctrl_pins],
+        output_pins=[(p.pos, p.signal_dir) for p in (*sinks, *dis_sinks)],
+    )
+    pin_voxels = {p.pos for p in (*sinks, *dis_sinks)} | {p.pos.down() for p in (*sinks, *dis_sinks)}
+    for x in range(sub_lo.x - 4, sub_hi.x + 5):
+        for y in range(-2, sub_hi.y + 5):
+            for z in (-5, -4, -3, -2):
+                v = Vec3(x, y, z)
+                if v not in pin_voxels:
+                    keepout.add(v)
+
+    flow = run_macro_flow(
+        sub,
+        nets,
+        keepout=keepout,
+        config=MacroFlowConfig.fast(
+            margin_schedule=((2, 2, 2, 1), (3, 3, 3, 2)),
+            max_iters=50,
+            max_expansions=90_000,
+        ),
+    )
+    if not flow.success:
+        raise RuntimeError(f"LoadAlign dense control routing failed: {flow}")
+
+    routed = flow.module
+    routed.add_bus("ctrl", [p.pos for p in ctrl_pins], PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    inst = m.place(routed, at=(x0, 0, 0), name="la_ctrl")
+    for r in range(len(en_col_xs)):
+        m.allow_net_coupling(f"la_ctrl.en_{r}", f"la_en_{r}")
+    m.allow_net_coupling("la_ctrl.dis_lb", "la_dis_lb")
+    m.allow_net_coupling("la_ctrl.dis_lh", "la_dis_lh")
+    return inst.bus_positions("ctrl")
 
 
-def _wire_sign_extension(
-    m: Module,
-    *,
-    x_mid: int,
-    f3_data: tuple[Vec3, ...],
-) -> list[Vec3]:
+def _wire_sign_extension(m: Module, *, x_mid: int) -> list[Vec3]:
     """Attach y=5 sign-extension comparators (data[7]&is_lb, data[15]&is_lh) and y=4 OR spine."""
     x_comp = x_mid + 2
     x_ext = x_mid + 7
     x_tap = x_ext + 2
     x_final = x_tap + 2
 
-    # 1. Route dis_lb (f3_data[2]) on y=5 and dis_lh (f3_data[3]) on y=7 (clears ext_lo at z=30, y=5!).
-    for f3_bit, net_dis, y_run, z_turn, x_lane, z_comp in (
-        (2, "la_dis_lb", 5, -12, x_comp, 7 * 4 + 2),
-        (3, "la_dis_lh", 7, -8, x_comp + 2, 15 * 4 + 2),
+    # 1. Run dis_lb on y=5 at x_comp and dis_lh on y=7 at x_comp + 2 from z = -4 South to comparators.
+    for net_dis, y_run, x_lane, z_comp in (
+        ("la_dis_lb", 5, x_comp, 7 * 4 + 2),
+        ("la_dis_lh", 7, x_comp + 2, 15 * 4 + 2),
     ):
-        p = f3_data[f3_bit]
-        m.set_block((p.x, -1, p.z + 1), Block.solid(), allow_shared_solid=True)
-        m.set_block((p.x, 0, p.z + 1), Block.repeater(Direction.SOUTH, delay=1), net=net_dis)
-        m.allow_net_coupling(f"la_f3_rom.bit_{f3_bit}", net_dis)
-        m.set_block((p.x, -1, p.z + 2), Block.solid(), allow_shared_solid=True)
-        m.set_block((p.x, 0, p.z + 2), Block.dust(), net=net_dis)
-        for s in range(1, y_run + 1):
-            m.set_block((p.x, s - 1, p.z + 2 + s), Block.glass())
-            m.set_block((p.x, s, p.z + 2 + s), Block.dust(), net=net_dis)
-        z_cur = p.z + 2 + y_run
-        if z_turn > z_cur:
-            route_straight(
-                m,
-                (p.x, y_run, z_cur + 1),
-                Direction.SOUTH,
-                z_turn - (z_cur + 1),
-                support=Block.glass(),
-                repeater_interval=9,
-                dust_since_refresh=y_run + 1,
-                net=net_dis,
-            )
-        if x_lane != p.x:
-            step_dir = Direction.EAST if x_lane > p.x else Direction.WEST
-            route_straight(
-                m,
-                (p.x + step_dir.dx, y_run, z_turn),
-                step_dir,
-                abs(x_lane - p.x) - 1,
-                support=Block.glass(),
-                repeater_interval=9,
-                dust_since_refresh=9,
-                net=net_dis,
-            )
         route_straight(
             m,
-            (x_lane, y_run, z_turn + 1),
+            (x_lane, y_run, -4),
             Direction.SOUTH,
-            (z_comp - 2) - (z_turn + 1),
+            (z_comp - 2) - (-4),
             support=Block.glass(),
             repeater_interval=9,
-            dust_since_refresh=9,
+            dust_since_refresh=1,
             net=net_dis,
         )
         if y_run == 7:
-            # Drop West -2 in Y from (x_comp + 2, 7, z_comp - 2) -> (x_comp + 1, 6) -> (x_comp, 5).
             m.set_block((x_comp + 2, 6, z_comp - 2), Block.solid(), net=net_dis, allow_overwrite=True)
             m.set_block((x_comp + 1, 5, z_comp - 2), Block.solid(), net=net_dis)
             m.set_block((x_comp + 1, 6, z_comp - 2), Block.dust(), net=net_dis)
@@ -230,6 +291,7 @@ def _wire_sign_extension(
     return out_positions
 
 
+@lru_cache(maxsize=1)
 def build_rv32i_load_align() -> Module:
     """Build compact 3D 32-bit LoadAlign implementing LB, LBU, LH, LHU, and LW.
 
@@ -257,8 +319,6 @@ def build_rv32i_load_align() -> Module:
         pitch=4,
     )
 
-    # Active-HIGH enable columns (0..6):
-    #   0..3: bo==0..3, 4: b1_lo, 5: b1_hi, 6: is_lw
     gates: list[SliceGate] = []
     for b in range(8):
         gates.append(SliceGate(0, b, f_nets[(0, b)], 0))
@@ -281,148 +341,9 @@ def build_rv32i_load_align() -> Module:
         pitch=4,
     )
 
-    # Split 5-bit ctrl into 4-entry bo_rom (cols 0..5) and 8-entry f3_rom (bit0=is_lhh, bit1=is_lw, bit2=dis_lb, bit3=dis_lh).
-    bo_words = [(1 << bo) | ((1 << 4) if bo < 2 else (1 << 5)) for bo in range(4)]
-    bo_rom_unit = build_rom(bo_words, width=6, col_pitch=4)
-
-    f3_words = []
-    for f3 in range(8):
-        bits = 0
-        if f3 in (1, 5):
-            bits |= 1 << 0  # is_lhh (West-most bit -> goes West without crossing is_lw!)
-        if f3 == 2:
-            bits |= 1 << 1  # is_lw
-        if f3 != 0:
-            bits |= 1 << 2  # dis_lb
-        if f3 != 1:
-            bits |= 1 << 3  # dis_lh
-        f3_words.append(bits)
-    f3_rom_unit = build_rom(f3_words, width=4, col_pitch=4)
-
-    bo_b = bo_rom_unit.bounds()
-    f3_b = f3_rom_unit.bounds()
-    assert bo_b is not None and f3_b is not None
-    tmp = Module("_t_la")
-    bo_t = tmp.place(bo_rom_unit, at=(0, 0, 0), name="bo")
-    bo_d0_x = bo_t.bus_positions("data")[0].x
-
-    z_f3_out = -22
-    f3_oz = z_f3_out - f3_b[1].z
-    z_north_addr = f3_oz + f3_b[0].z
-    bo_oz = z_north_addr - bo_b[0].z
-
-    bo_ox = en_col_xs[0] - bo_d0_x
-    bo_rom = m.place(bo_rom_unit, at=(bo_ox, 0, bo_oz), name="la_bo_rom")
-    bo_hi_x = bo_ox + bo_b[1].x
-
-    f3_ox = bo_hi_x + 4 - f3_b[0].x
-    f3_rom = m.place(f3_rom_unit, at=(f3_ox, 0, f3_oz), name="la_f3_rom")
-
-    bo_data = bo_rom.bus_positions("data")
-    f3_data = f3_rom.bus_positions("data")
-
-    # Columns 0..3 align straight South from bo_rom.data[0..3].
-    for r in range(4):
-        p = _lift_rom_bit_to_y1(m, bo_data[r], f"la_bo_rom.bit_{r}", f"la_en_{r}")
-        if -6 >= p.z + 1:
-            route_straight(m, (p.x, 1, p.z + 1), Direction.SOUTH, -6 - (p.z + 1), repeater_interval=9, net=f"la_en_{r}")
-        m.set_block((p.x, 0, -5), Block.solid(), allow_shared_solid=True)
-        m.set_block((p.x, 1, -5), Block.repeater(Direction.SOUTH, delay=1), net=f"la_en_{r}")
-
-    # Two AND gates at z = -18..-16 for b1_lo = is_lw | (is_lhh & bo_lt2) and b1_hi = is_lhh & bo_ge2.
-    x_and_lo = en_col_xs[4]
-    x_and_hi = x_and_lo + 8
-    and_lo = m.place(build_and_gate(), at=(x_and_lo, 0, -18), name="la_and_b1lo")
-    and_hi = m.place(build_and_gate(), at=(x_and_hi, 0, -18), name="la_and_b1hi")
-
-    p_lt2 = _lift_rom_bit_to_y1(m, bo_data[4], "la_bo_rom.bit_4", "la_bo_lt2")
-    if -20 > p_lt2.z:
-        route_straight(m, (p_lt2.x, 1, p_lt2.z + 1), Direction.SOUTH, (-20) - (p_lt2.z + 1), repeater_interval=9, net="la_bo_lt2")
-    route_straight(m, (p_lt2.x - 1, 1, -20), Direction.WEST, (p_lt2.x - 1) - (x_and_lo - 1), repeater_interval=9, net="la_bo_lt2")
-    route_straight(m, (x_and_lo - 1, 1, -19), Direction.SOUTH, 1, repeater_interval=9, net="la_bo_lt2")
-    m.allow_net_coupling("la_bo_lt2", "la_and_b1lo.in_a")
-
-    p_ge2 = _lift_rom_bit_to_y1(m, bo_data[5], "la_bo_rom.bit_5", "la_bo_ge2")
-    if -22 > p_ge2.z:
-        route_straight(m, (p_ge2.x, 1, p_ge2.z + 1), Direction.SOUTH, (-22) - (p_ge2.z + 1), repeater_interval=9, net="la_bo_ge2")
-    if (x_and_hi - 1) > p_ge2.x:
-        route_straight(m, (p_ge2.x + 1, 1, -22), Direction.EAST, (x_and_hi - 1) - (p_ge2.x + 1), repeater_interval=9, net="la_bo_ge2")
-    elif (x_and_hi - 1) < p_ge2.x:
-        route_straight(m, (p_ge2.x - 1, 1, -22), Direction.WEST, (p_ge2.x - 1) - (x_and_hi - 1), repeater_interval=9, net="la_bo_ge2")
-    route_straight(m, (x_and_hi - 1, 1, -21), Direction.SOUTH, 3, repeater_interval=9, net="la_bo_ge2")
-    m.allow_net_coupling("la_bo_ge2", "la_and_b1hi.in_a")
-
-    # is_lhh (f3_data[0], West-most) -> South to z=-14 -> West to x_and_lo - 1 -> North into both AND.b.
-    p_lhh = _lift_rom_bit_to_y1(m, f3_data[0], "la_f3_rom.bit_0", "la_lhh")
-    route_straight(m, (p_lhh.x, 1, p_lhh.z + 1), Direction.SOUTH, (-14) - (p_lhh.z + 1), repeater_interval=9, dust_since_refresh=4, net="la_lhh")
-    tap_xs = {x_and_lo - 1, x_and_hi - 1}
-    dist_lhh = 9
-    for x in range(p_lhh.x - 1, x_and_lo - 2, -1):
-        m.set_block((x, 0, -14), Block.solid(), allow_shared_solid=True)
-        if x not in tap_xs and dist_lhh >= 8 and x > x_and_lo - 1:
-            m.set_block((x, 1, -14), Block.repeater(Direction.WEST, delay=1), net="la_lhh")
-            dist_lhh = 0
-        else:
-            m.set_block((x, 1, -14), Block.dust(), net="la_lhh")
-            dist_lhh += 1
-    for ax in (x_and_lo - 1, x_and_hi - 1):
-        m.set_block((ax, 0, -15), Block.solid(), allow_shared_solid=True)
-        m.set_block((ax, 1, -15), Block.repeater(Direction.NORTH, delay=1), net="la_lhh")
-        m.set_block((ax, 0, -16), Block.solid(), allow_shared_solid=True)
-        m.set_block((ax, 1, -16), Block.dust(), net="la_lhh")
-    m.allow_net_coupling("la_lhh", "la_and_b1lo.in_b")
-    m.allow_net_coupling("la_lhh", "la_and_b1hi.in_b")
-
-    _jump_south_over_z14(
-        m,
-        out_pos=and_lo.port_pos("out"),
-        src_net="la_and_b1lo.out",
-        net="la_en_4",
-        z_turn=-11,
-        target_x=en_col_xs[4],
-    )
-    _jump_south_over_z14(
-        m,
-        out_pos=and_hi.port_pos("out"),
-        src_net="la_and_b1hi.out",
-        net="la_en_5",
-        z_turn=-9,
-        target_x=en_col_xs[5],
-    )
-
-    # is_lw (f3_data[1], East of is_lhh) -> South to z=-7 -> West to en_col_xs[6] -> South to -5.
-    p_lw = _lift_rom_bit_to_y1(m, f3_data[1], "la_f3_rom.bit_1", "la_en_6")
-    route_straight(m, (p_lw.x, 1, p_lw.z + 1), Direction.SOUTH, (-7) - (p_lw.z + 1), repeater_interval=9, dust_since_refresh=4, net="la_en_6")
-    route_straight(m, (p_lw.x - 1, 1, -7), Direction.WEST, (p_lw.x - 1) - en_col_xs[6], repeater_interval=9, dust_since_refresh=9, net="la_en_6")
-    m.set_block((en_col_xs[6], 0, -6), Block.solid(), allow_shared_solid=True)
-    m.set_block((en_col_xs[6], 1, -6), Block.dust(), net="la_en_6")
-    m.set_block((en_col_xs[6], 0, -5), Block.solid(), allow_shared_solid=True)
-    m.set_block((en_col_xs[6], 1, -5), Block.repeater(Direction.SOUTH, delay=1), net="la_en_6")
-
-    # Branch is_lw West on y=3 (GLASS bridge over en_col_xs[5]) at z=-7 into wired-OR of la_en_4 at z=-6!
-    m.set_block((en_col_xs[6] - 1, 1, -7), Block.glass())
-    m.set_block((en_col_xs[6] - 1, 2, -7), Block.dust(), net="la_lw_or")
-    m.allow_net_coupling("la_en_6", "la_lw_or")
-    m.set_block((en_col_xs[6] - 2, 2, -7), Block.glass())
-    m.set_block((en_col_xs[6] - 2, 3, -7), Block.dust(), net="la_lw_or")
-    route_straight(
-        m,
-        (en_col_xs[6] - 3, 3, -7),
-        Direction.WEST,
-        (en_col_xs[6] - 3) - (en_col_xs[4] + 2),
-        support=Block.glass(),
-        repeater_interval=8,
-        net="la_lw_or",
-    )
-    m.set_block((en_col_xs[4] + 2, 2, -7), Block.solid(), net="la_lw_or", allow_overwrite=True)
-    m.set_block((en_col_xs[4] + 2, 1, -6), Block.solid(), net="la_lw_or")
-    m.set_block((en_col_xs[4] + 2, 2, -6), Block.dust(), net="la_lw_or")
-    m.set_block((en_col_xs[4] + 1, 0, -6), Block.solid(), allow_shared_solid=True)
-    m.set_block((en_col_xs[4] + 1, 1, -6), Block.repeater(Direction.WEST, delay=1), net="la_lw_or")
-    m.allow_net_coupling("la_lw_or", "la_en_4")
-
-    out_positions = _wire_sign_extension(m, x_mid=x_mid, f3_data=f3_data)
+    ctrl_pos = _attach_load_ctrl_decoder(m, en_col_xs=en_col_xs, x_comp=x_mid + 2)
+    out_positions = _wire_sign_extension(m, x_mid=x_mid)
     m.add_bus("raw", in_pos, PortDirection.INPUT, signal_dir=Direction.EAST)
-    m.add_bus("ctrl", list(bo_rom.bus_positions("addr")) + list(f3_rom.bus_positions("addr")), PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    m.add_bus("ctrl", ctrl_pos, PortDirection.INPUT, signal_dir=Direction.SOUTH)
     m.add_bus("data", out_positions, PortDirection.OUTPUT, signal_dir=Direction.EAST)
     return m

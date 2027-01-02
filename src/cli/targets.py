@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from circuits.cpu8 import assemble, build_cpu8
-from circuits.lib.arithmetic import build_dense_adder, build_dense_alu
+from circuits.lib.arithmetic import build_dense_alu
 from circuits.lib.memory import (
     build_dense_binary_ram,
     build_dense_binary_ram_banked,
@@ -17,7 +17,7 @@ from circuits.lib.memory import (
     build_dense_hex_ram,
 )
 from circuits.lib.mux import build_dense_mux
-from circuits.lib.tech import CircuitTech, DenseTech
+from circuits.lib.tech import DEFAULT_TECH, CircuitTech, DenseTech
 from circuits.rv32i import ElfImage, build_rv32i_cpu, compile_c_to_elf, load_elf32
 from circuits.stdcells import (
     synthesize_adder_3d,
@@ -99,7 +99,7 @@ TARGET_SPECS: tuple[TargetSpec, ...] = (
     TargetSpec(
         name="rv32i",
         category="Processors",
-        summary="32-bit RISC-V RV32I processor (LLVM bare-metal C / ELF32)",
+        summary="32-bit RISC-V RV32I processor (DenseTech + MacroFlow, LLVM C / ELF32)",
         supports_run=True,
         options_hint="--density dense|spacious --words 32 --c-file FILE | --elf FILE",
     ),
@@ -129,14 +129,14 @@ TARGET_SPECS: tuple[TargetSpec, ...] = (
         category="Arithmetic & Routing",
         summary="3D dense 10-operation ALU (vertical stack + barrel shifter)",
         supports_run=False,
-        options_hint="--width 8",
+        options_hint="--width 8|32",
     ),
     TargetSpec(
         name="adder",
         category="Arithmetic & Routing",
-        summary="3D dense vertical-stack ripple-carry adder",
+        summary="3D dense vertical-stack or folded ripple-carry adder",
         supports_run=False,
-        options_hint="--width 8",
+        options_hint="--width 8|32",
     ),
     TargetSpec(
         name="mux",
@@ -156,16 +156,6 @@ TARGET_SPECS: tuple[TargetSpec, ...] = (
 
 TARGET_NAMES: tuple[str, ...] = tuple(spec.name for spec in TARGET_SPECS)
 TARGET_MAP: dict[str, TargetSpec] = {spec.name: spec for spec in TARGET_SPECS}
-
-
-def rv32i_layout_for_density(density: str) -> str:
-    """Map unified CLI ``--density`` names to RV32I legacy layout profile names."""
-    key = density.strip().lower()
-    if key == "dense":
-        return "compact"
-    if key == "spacious":
-        return "spacious"
-    raise ValueError(f"Unknown density {density!r}; expected 'dense' or 'spacious'")
 
 
 def build_cpu8_tech(ram_kind: str) -> CircuitTech | None:
@@ -267,13 +257,12 @@ def _build_cpu8_target(args: argparse.Namespace, *, wrap_for_mc: bool) -> BuiltT
 
 def _build_rv32i_target(args: argparse.Namespace, *, wrap_for_mc: bool) -> BuiltTarget:
     ram_words = args.words if args.words is not None else 32
-    layout = rv32i_layout_for_density(args.density)
     img = load_rv32i_image(args.c_file, args.elf, ram_words)
     cpu, info = build_rv32i_cpu(
         list(img.text_words),
         rodata_words=list(img.rodata_words),
         ram_words=ram_words,
-        layout=layout,
+        density=args.density,
     )
     title = f"RSCEDA RV32I ({args.density})"
     if not wrap_for_mc:
@@ -282,15 +271,17 @@ def _build_rv32i_target(args: argparse.Namespace, *, wrap_for_mc: bool) -> Built
     y_off: int = args.y_offset
     mod = wrap_module_for_minecraft(cpu, attach_input_levers=True, attach_output_lamps=True)
     clk_p = mod.ports["clk"].pos
-    spawn = Vec3(clk_p.x - 4, clk_p.y + y_off + 42, clk_p.z - 16)
+    pc_bus = mod.buses["pc"]
+    io_bus = mod.buses["io_out"]
+    halt_p = mod.ports["halted"]
+    spawn = Vec3(clk_p.x - 10, clk_p.y + y_off + 24, clk_p.z - 8)
     landmarks = (
-        ("Control levers (clk/rst)", Vec3(clk_p.x, clk_p.y + y_off + 2, clk_p.z - 3)),
-        ("HALT & IO_OUT", _inst_landmark(info.out_inst, y_off, 65)),
-        ("Control Unit (4-ROM PLA)", _inst_landmark(info.ctrl_inst, y_off, 65)),
-        ("Register File (32x32)", _inst_landmark(info.rf_inst, y_off, 65)),
-        ("Instruction ROM + IR_latch", _inst_landmark(info.irom_inst, y_off, 65)),
-        ("ALU (32-bit)", _inst_landmark(info.alu_inst, y_off, 65)),
-        ("PC Register (0x80000000)", _inst_landmark(info.pc_inst, y_off, 65)),
+        ("Control levers (clk/rst)", Vec3(clk_p.x - 3, clk_p.y + y_off + 2, clk_p.z)),
+        ("PC output lamps", pc_bus.positions[0].offset(pc_bus.bit_signal_dir(0), 4).up(y_off + 2)),
+        ("Front End (Fetch/ImmGen/Ctrl)", _inst_landmark(info.front_end_inst, y_off, 55)),
+        ("Datapath (RF/ALU/RAM/IO)", _inst_landmark(info.datapath_inst, y_off, 55)),
+        ("IO output lamps", io_bus.positions[0].offset(io_bus.bit_signal_dir(0), 4).up(y_off + 2)),
+        ("HALT lamp", halt_p.pos.offset(halt_p.signal_dir or Direction.SOUTH, 4).up(y_off + 2)),
     )
     return BuiltTarget(mod, title, spawn, landmarks, False)
 
@@ -335,7 +326,7 @@ def _build_macro_target(
         title, in_name, out_names = f"RSCEDA {width}-bit Dense ALU", "a", ("result",)
     elif target == "adder":
         width = args.width if args.width is not None else 8
-        raw = build_dense_adder(width)
+        raw = DEFAULT_TECH.adder(width)
         title, in_name, out_names = f"RSCEDA {width}-bit Dense Adder", "a", ("sum",)
     elif target == "mux":
         inputs = args.inputs

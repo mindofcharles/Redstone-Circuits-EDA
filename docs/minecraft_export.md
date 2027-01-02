@@ -41,12 +41,12 @@ The shortcut `./venv/bin/python -m cli.export <target> --out <dir> [options]` fo
 | Target | Category | Description | Key Options |
 | :--- | :--- | :--- | :--- |
 | `cpu8` | Processors | Unified RedCore-8 8-bit CPU (`DenseTech + MacroFlow`, `45 x 47 x 82` at `31.37%` occ in dense mode) | `--density dense\|spacious`, `--words 16`, `--ram-kind binary\|banked\|hex`, `--asm FILE` |
-| `rv32i` | Processors | 32-bit RISC-V RV32I processor (Clang/LLD bare-metal C or ELF32) | `--density dense\|spacious`, `--words 32`, `--c-file FILE`, `--elf FILE` |
+| `rv32i` | Processors | Unified 32-bit RISC-V RV32I processor (`DenseTech + MacroFlow`, Clang/LLD bare-metal C or ELF32) | `--density dense\|spacious`, `--words 32`, `--c-file FILE`, `--elf FILE` |
 | `ram` | Memory Macros | 3D dense RAM (vertical-stack binary, multi-bank Z-tiled, or 2-comparator Hex) | `--kind binary\|banked\|hex`, `--words 16\|64`, `--width 8` |
 | `rom` | Memory Macros | 3D dense vertical-stack binary ROM | `--words 16`, `--width 16`, `--asm FILE` |
 | `regfile` | Memory Macros | 3D dense dual-read register file with hardwired zero register | `--words 8`, `--width 8` |
-| `alu` | Arithmetic & Routing | 3D dense 10-operation ALU (`ADD`/`SUB`/`AND`/`OR`/`XOR`/`SLL`/`SRL`/`SRA`/`SLT`/`SLTU`) | `--width 8` |
-| `adder` | Arithmetic & Routing | 3D dense vertical-stack ripple-carry adder | `--width 8` |
+| `alu` | Arithmetic & Routing | 3D dense 10-operation ALU (`ADD`/`SUB`/`AND`/`OR`/`XOR`/`SLL`/`SRL`/`SRA`/`SLT`/`SLTU`) | `--width 8\|32` |
+| `adder` | Arithmetic & Routing | 3D dense vertical-stack or folded ripple-carry adder | `--width 8\|32` |
 | `mux` | Arithmetic & Routing | 3D dense vertical-stack N:1 bus multiplexer | `--inputs 4`, `--width 8` |
 | `synth` | 3D Standard-Cell Synthesis | Automatically synthesized 3D combinational core from `circuits.stdcells` | `--target fa\|dec24\|dec38\|adder4\|adder8\|alu4`, `--raw-io` |
 

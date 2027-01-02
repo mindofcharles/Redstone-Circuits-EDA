@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from circuits.lib.legacy.memory import build_rom
+from functools import lru_cache
+
 from circuits.rv32i.hw.load_align import build_rv32i_load_align
 from circuits.rv32i.hw.slice_mux import (
     SliceGate,
     SliceShift,
-    attach_aligned_enable_rom,
+    attach_dense_enable_rom,
     build_vertical_gate_and_merge,
     build_vertical_input_stage,
 )
@@ -15,6 +16,7 @@ from rsceda.hdl.module import Module, PortDirection
 from rsceda.sim.types import Direction
 
 
+@lru_cache(maxsize=1)
 def build_rv32i_store_align() -> Module:
     """Build compact 3D 32-bit StoreAlign mapping ``rs2`` into 4 byte-bank write buses.
 
@@ -78,14 +80,13 @@ def build_rv32i_store_align() -> Module:
         pitch=4,
     )
 
-    rom_unit = build_rom(en_words, width=5, col_pitch=4)
-    rom_addr = attach_aligned_enable_rom(
+    rom_addr = attach_dense_enable_rom(
         m,
-        rom_unit=rom_unit,
+        words=en_words,
         en_col_xs=en_col_xs,
         prefix="sa",
         rom_name="sa_rom",
-        z_rom_out=-10,
+        z_rom_south=-12,
     )
 
     m.add_bus("rs2", in_pos, PortDirection.INPUT, signal_dir=Direction.EAST)

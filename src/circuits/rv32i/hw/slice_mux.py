@@ -8,9 +8,15 @@ onto a single East-facing output pin.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from rsceda.hdl.module import Module
+from circuits.lib.memory.dense_binary_rom import build_dense_binary_rom
+from rsceda.eda.config import MacroFlowConfig
+from rsceda.eda.macro_flow import run_macro_flow
+from rsceda.eda.macro_router import MacroNet, MacroPin
+from rsceda.hdl.keepout import io_keepout
+from rsceda.hdl.module import Module, PortDirection
 from rsceda.hdl.routing import route_straight
 from rsceda.sim.types import Block, ComparatorMode, Direction, Vec3
 
@@ -447,49 +453,68 @@ def build_vertical_gate_and_merge(
     return en_col_xs, out_positions, x_out
 
 
-def attach_aligned_enable_rom(
-    m: Module,
-    *,
-    rom_unit: Module,
-    en_col_xs: list[int],
-    prefix: str,
-    rom_name: str,
-    col_indices: list[int] | None = None,
-    z_rom_out: int = -10,
+def attach_dense_enable_rom(
+    m: Module, *, words: Sequence[int], en_col_xs: list[int], prefix: str, rom_name: str, z_rom_south: int = -12,
 ) -> tuple[Vec3, ...]:
-    """Place a ``col_pitch=4`` ROM North of ``z = -4`` aligned 1-to-1 with ``en_col_xs``."""
+    """Attach a ``build_dense_binary_rom`` North of ``z = -5`` driving ``en_col_xs``."""
+    width = len(en_col_xs)
+    rom_unit = build_dense_binary_rom(words, width, banks=1)
     rb = rom_unit.bounds()
     assert rb is not None
-    tmp = Module("_tmp_rom")
-    ti = tmp.place(rom_unit, at=(0, 0, 0), name="r")
-    d0 = ti.bus_positions("data")[0]
-    indices = list(range(len(en_col_xs))) if col_indices is None else col_indices
-    ox = en_col_xs[indices[0]] - d0.x
-    oz = z_rom_out - rb[1].z
-    rom = m.place(rom_unit, at=(ox, 0, oz), name=rom_name)
-    data_pins = rom.bus_positions("data")
-    for bit_i, col_r in enumerate(indices):
-        xr = en_col_xs[col_r]
-        assert data_pins[bit_i].x == xr, f"ROM data col {data_pins[bit_i].x} != target {xr}"
-        enet = f"{prefix}_en_{col_r}"
-        z0 = data_pins[bit_i].z
-        m.set_block((xr, -1, z0 + 1), Block.solid(), allow_shared_solid=True)
-        m.set_block((xr, 0, z0 + 1), Block.repeater(Direction.SOUTH, delay=1), net=enet)
-        m.allow_net_coupling(f"{rom_name}.bit_{bit_i}", enet)
-        m.set_block((xr, -1, z0 + 2), Block.solid(), allow_shared_solid=True)
-        m.set_block((xr, 0, z0 + 2), Block.dust(), net=enet)
-        # Step +1 Y onto z0 + 3 (y = 1) and run South into REPEATER(SOUTH) at (xr, 1, -5).
-        m.set_block((xr, 0, z0 + 3), Block.glass())
-        m.set_block((xr, 1, z0 + 3), Block.dust(), net=enet)
-        if -6 >= z0 + 4:
-            route_straight(
-                m,
-                (xr, 1, z0 + 4),
-                Direction.SOUTH,
-                -6 - (z0 + 4),
-                repeater_interval=10,
-                net=enet,
-            )
-        m.set_block((xr, 0, -5), Block.solid(), allow_shared_solid=True)
-        m.set_block((xr, 1, -5), Block.repeater(Direction.SOUTH, delay=1), net=enet)
-    return rom.bus_positions("addr")
+    rom_w = rb[1].x - rb[0].x + 1
+    x_min, x_max = min(en_col_xs), max(en_col_xs)
+    x0 = min(x_min - 2, ((x_min + x_max - rom_w) // 2) - 2)
+
+    sub = Module(f"{prefix}_en_rom_adapter")
+    rom_x = max(2, ((x_min + x_max - rom_w) // 2) - x0) - rb[0].x
+    rom = sub.place(rom_unit, at=(rom_x, 0, z_rom_south - rb[1].z), name="rom")
+    rom_lo, rom_hi = rom.bounds()
+    data_pins = MacroPin.from_bus(rom, "data", sub)
+    raw_addr = MacroPin.from_bus(rom, "addr", sub)
+
+    sinks: list[MacroPin] = []
+    nets: list[MacroNet] = []
+    addr_pins: list[MacroPin] = []
+    z_panel = rom_lo.z - 5
+    for i, asink in enumerate(raw_addr):
+        px, anet = rom_lo.x + 2 * i, f"addr_in_{i}"
+        sub.set_block((px, 0, z_panel), Block.glass())
+        sub.set_block((px, 1, z_panel), Block.repeater(Direction.SOUTH, delay=1), net=anet)
+        ap = MacroPin(Vec3(px, 1, z_panel), Direction.SOUTH, anet)
+        addr_pins.append(ap)
+        nets.append(MacroNet(anet, ap, [asink]))
+    for r, xr in enumerate(en_col_xs):
+        lx, out_net = xr - x0, f"out_{r}"
+        sub.set_block((lx, 0, -5), Block.solid(), allow_shared_solid=True)
+        sub.set_block((lx, 1, -5), Block.repeater(Direction.SOUTH, delay=1), net=out_net)
+        sink = MacroPin(Vec3(lx, 1, -5), Direction.SOUTH, out_net)
+        sinks.append(sink)
+        nets.append(MacroNet(f"en_{r}", data_pins[r], [sink]))
+
+    sub_lo, sub_hi = sub.bounds()
+    keepout = io_keepout(
+        input_pins=[(p.pos, p.signal_dir) for p in addr_pins],
+        output_pins=[(p.pos, p.signal_dir) for p in sinks],
+    )
+    pin_voxels = {p.pos for p in sinks} | {p.pos.down() for p in sinks}
+    # Keep z = -5 clear above the output repeaters so routed dust never touches the z = -4 torch towers.
+    keepout.update(
+        Vec3(x, y, z)
+        for x in range(sub_lo.x - 4, sub_hi.x + 5)
+        for y in range(-2, max(sub_hi.y, rom_hi.y) + 5)
+        for z in (-5, -4, -3, -2)
+        if Vec3(x, y, z) not in pin_voxels
+    )
+    flow = run_macro_flow(
+        sub, nets, keepout=keepout,
+        config=MacroFlowConfig.fast(margin_schedule=((2, 2, 2, 1), (3, 3, 3, 2)), max_iters=45, max_expansions=80_000),
+    )
+    if not flow.success:
+        raise RuntimeError(f"attach_dense_enable_rom({rom_name}) failed: {flow}")
+
+    routed = flow.module
+    routed.add_bus("addr", [p.pos for p in addr_pins], PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    inst = m.place(routed, at=(x0, 0, 0), name=rom_name)
+    for r in range(width):
+        m.allow_net_coupling(f"{rom_name}.out_{r}", f"{prefix}_en_{r}")
+    return inst.bus_positions("addr")

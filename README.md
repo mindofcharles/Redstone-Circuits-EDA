@@ -67,9 +67,9 @@ Unit tests check tick-by-tick state equality across all three engines on multi-l
 
 ### Configurable Processor Density and Technology Swaps
 
-`RedCore-8` (`circuits.cpu8`) is built on `DenseTech + MacroFlow` and exposes `density="dense"` (`45 x 47 x 82`, `54,404` blocks, `31.37%` occupancy on `16 x 16` Fibonacci) alongside `density="spacious"` (wider inter-macro aisles for in-game visual inspection) and `tech=DenseTech().with_overrides(...)` for drop-in memory swaps.
+Both `RedCore-8` (`circuits.cpu8`) and `RV32I` (`circuits.rv32i`) are built on `DenseTech + MacroFlow` and expose `density="dense"` alongside `density="spacious"` (wider inter-macro aisles for in-game visual inspection) plus `tech=DenseTech().with_overrides(...)` and `flow=MacroFlowConfig` overrides.
 
-`RV32I` (`circuits.rv32i`) supports `density="dense"` and `density="spacious"` through its legacy `LayoutConfig` floorplan pending its Phase 5 migration to `DenseTech`.
+`RedCore-8` achieves `45 x 47 x 82` (`54,404` blocks, `31.37%` occupancy on `16 x 16` Fibonacci), and `RV32I` achieves `357 x 108 x 360` (`13.88M` voxels on `8`-word ASM) and `357 x 115 x 428` (`17.57M` voxels, `644,987` blocks on the `256`-word Clang/LLD bare-metal C suite, `~4x` to `5x` smaller than the retired v1 floorplan).
 
 ### Sequential Timing and Latch Barriers
 
@@ -118,7 +118,7 @@ Source packages live under `src/` and follow a one-way import order (`cli` -> `c
 
 - **[Digital Circuit Library](docs/circuit_library.md)**: Contract-checked `DenseTech` vertical-stack binary memory (`RAM` at `62.4%` occupancy, banked `RAM`, `ROM`, dual-read `RegFile`, `Latch`, `Register`), 2-comparator `Hex RAM`, dense `Adder`, 10-op `ALU`, `Mux`, and primitive gates.
 - **[RedCore-8 (`circuits.cpu8`)](docs/cpu8_isa.md)**: Unified single-cycle eight-bit Harvard RISC processor (`45 x 47 x 82`, `31.37%` occupancy in `dense` mode) with configurable `density="dense" | "spacious"`, `DenseTech` overrides, optional internal clock generation, and a two-pass assembler.
-- **[RV32I (`circuits.rv32i`)](docs/rv32i_arch.md)**: Single-cycle thirty-two-bit unprivileged RISC-V base integer processor with byte, halfword, and word memory access and a QEMU `virt`-compatible memory map (`0x80000000` `IROM`, `0x80008000` `DROM`, `0x80010000` `RAM`, `0x10000000` `UART`, `0x00100000` `FINISHER`) cross-checked against `clang`, `ld.lld`, and `qemu-system-riscv32`.
+- **[RV32I (`circuits.rv32i`)](docs/rv32i_arch.md)**: Unified `DenseTech + MacroFlow` single-cycle thirty-two-bit unprivileged RISC-V processor (`density="dense" | "spacious"`, `357 x 115 x 428` on the `256`-word bare-metal C suite) with byte, halfword, and word memory access and a QEMU `virt`-compatible memory map (`0x80000000` `IROM`, `0x80008000` `DROM`, `0x80010000` `RAM`, `0x10000000` `UART`, `0x00100000` `FINISHER`) cross-checked against `clang`, `ld.lld`, and `qemu-system-riscv32`.
 
 ### Minecraft Export and Command-Line Interface
 
@@ -138,7 +138,7 @@ flowchart TB
         direction TB
         subgraph CPUs["Processors (hw / sw / runner)"]
             CPU8["circuits.cpu8 (RedCore-8)<br/>8-bit ISA, assembler, DenseTech + MacroFlow"]
-            RV32I["circuits.rv32i (RISC-V RV32I)<br/>32-bit ISA, Clang/ELF/QEMU, 3D hardware"]
+            RV32I["circuits.rv32i (RISC-V RV32I)<br/>32-bit ISA, Clang/ELF/QEMU, DenseTech + MacroFlow"]
         end
         subgraph Blocks["Reusable Hardware Blocks"]
             Lib["circuits.lib<br/>contracts, DenseTech, memory, arithmetic, mux, common"]
@@ -147,6 +147,7 @@ flowchart TB
         CPU8 --> Lib
         CPU8 --> StdCells
         RV32I --> Lib
+        RV32I --> StdCells
     end
 
     subgraph Engine["Core Engine (src/rsceda)"]
@@ -259,7 +260,7 @@ See [docs/minecraft_export.md](docs/minecraft_export.md) for all subcommands and
 - [docs/cpu8_isa.md](docs/cpu8_isa.md) — `RedCore-8` instruction set, assembler pseudo-instructions, configurable density, and layout benchmarks.
 - [docs/rv32i_arch.md](docs/rv32i_arch.md) — `RV32I` processor microarchitecture, memory map, and bare-metal C toolchain integration.
 - [docs/minecraft_export.md](docs/minecraft_export.md) — Minecraft Java Edition `1.21.1` Anvil `.mca` exporter and unified `rsceda` CLI reference.
-- [docs/roadmap.md](docs/roadmap.md) — Phase 5 dense `RV32I` migration, C17 graph compiler, logic synthesis, peripherals, and OS roadmap.
+- [docs/roadmap.md](docs/roadmap.md) — Completed dense `RV32I` migration plus C17 graph compiler, logic synthesis, peripherals, and OS roadmap.
 
 ## 📄 License
 

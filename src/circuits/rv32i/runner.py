@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from circuits.lib.legacy.layout import LayoutConfig
-from circuits.rv32i.hw.cpu import Rv32iLayoutInfo, build_rv32i_cpu
+from circuits.lib.tech import CircuitTech
+from circuits.rv32i.hw.context import Rv32iLayoutInfo
+from circuits.rv32i.hw.cpu import build_rv32i_cpu
 from circuits.rv32i.sw.elf import ElfImage, load_elf32
 from circuits.rv32i.sw.isa import Rv32iReferenceModel, Rv32iSnapshot
+from rsceda.eda.config import MacroFlowConfig
 from rsceda.hdl.harness import CircuitHarness
 
 
@@ -30,12 +33,14 @@ class Rv32iRunner:
 
     def __init__(
         self,
-        image: ElfImage | list[int] | tuple[int, ...],
+        image: ElfImage | Sequence[int],
         *,
-        rodata_words: list[int] | tuple[int, ...] = (),
+        rodata_words: Sequence[int] = (),
         ram_words: int = 32,
         rom_words: int | None = None,
-        layout: LayoutConfig | str | None = None,
+        density: str = "dense",
+        tech: CircuitTech | None = None,
+        flow: MacroFlowConfig | None = None,
         validate: bool = True,
         verify_crosstalk: bool = False,
     ) -> None:
@@ -54,7 +59,9 @@ class Rv32iRunner:
             rodata_words=r_words,
             ram_words=ram_words,
             rom_words=rom_words,
-            layout=layout,
+            density=density,
+            tech=tech,
+            flow=flow,
         )
         self.harness = CircuitHarness.for_module(
             self.module,
@@ -85,7 +92,9 @@ class Rv32iRunner:
         *,
         ram_words: int = 32,
         rom_words: int | None = None,
-        layout: LayoutConfig | str | None = None,
+        density: str = "dense",
+        tech: CircuitTech | None = None,
+        flow: MacroFlowConfig | None = None,
         validate: bool = True,
         verify_crosstalk: bool = False,
     ) -> Rv32iRunner:
@@ -94,7 +103,9 @@ class Rv32iRunner:
             load_elf32(elf_path),
             ram_words=ram_words,
             rom_words=rom_words,
-            layout=layout,
+            density=density,
+            tech=tech,
+            flow=flow,
             validate=validate,
             verify_crosstalk=verify_crosstalk,
         )
@@ -135,7 +146,6 @@ class Rv32iRunner:
         max_gt: int = 30_000,
     ) -> tuple[int, int, bool, bool]:
         """Execute one clock cycle and return ``(pc, io_out, io_we_committed, halted)``."""
-        # Sample combinational io_we right before rising edge!
         io_write_now = self.io_we
 
         self.harness.write("clk", 1)

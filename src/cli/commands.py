@@ -15,7 +15,6 @@ from cli.targets import (
     build_target,
     load_cpu8_program,
     load_rv32i_image,
-    rv32i_layout_for_density,
 )
 from rsceda.export.anvil import export_world_to_anvil
 from rsceda.hdl.abutment import measure_occupancy
@@ -173,12 +172,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if args.target == "rv32i":
         ram_words = args.words if args.words is not None else 32
-        layout = rv32i_layout_for_density(args.density)
         img = load_rv32i_image(args.c_file, args.elf, ram_words)
         runner = Rv32iRunner(
             img,
             ram_words=ram_words,
-            layout=layout,
+            density=args.density,
             validate=False,
             verify_crosstalk=False,
         )

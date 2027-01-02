@@ -47,16 +47,7 @@ def _place_z_zigzag_spine(
             m.set_block((x, yr + 1, z_even), Block.dust(), net=net)
 
 
-def build_dense_binary_latch(width: int) -> Module:
-    """Build an ultra-dense 5-wide vertical-stack level-sensitive D-latch (1..16 bits).
-
-    - ``d`` (``width``-bit INPUT, ``signal_dir=SOUTH``): transparent when ``lock = 0``
-    - ``lock`` (1-bit INPUT, ``signal_dir=SOUTH``): freezes ``q`` when ``1``
-    - ``q`` (``width``-bit OUTPUT, ``signal_dir=SOUTH``)
-    """
-    if not (1 <= width <= 16):
-        raise ValueError(f"dense_binary_latch supports width in 1..16, got {width}")
-
+def _build_latch_slice(width: int, *, expose_locked: bool = False) -> Module:
     m = Module(f"dense_latch_{width}")
     num_rows = (width + 1) // 2
 
@@ -101,6 +92,73 @@ def build_dense_binary_latch(width: int) -> Module:
     m.add_bus("d", d_pos, PortDirection.INPUT, signal_dir=Direction.SOUTH)
     m.add_port("lock", Vec3(2, 1, -1), PortDirection.INPUT, signal_dir=Direction.SOUTH)
     m.add_bus("q", q_pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    if expose_locked:
+        y_top = 1 + 2 * (num_rows - 1)
+        m.set_block((2, y_top - 1, 2), Block.glass() if y_top > 1 else Block.solid(), allow_shared_solid=True)
+        m.set_block((2, y_top, 2), Block.repeater(Direction.SOUTH, delay=4), net="locked_out")
+        m.allow_net_coupling("lock_in", "locked_out")
+        m.add_port("locked", Vec3(2, y_top, 2), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    return m
+
+
+def build_dense_binary_latch(width: int, *, expose_locked: bool = False) -> Module:
+    """Build an ultra-dense 3D vertical-stack level-sensitive D-latch (arbitrary width >= 1).
+
+    Widths up to 16 fit inside one 5-wide column; wider latches tile 16-bit columns along
+    X at pitch 6 with a shared North lock rail.
+
+    - ``d`` (``width``-bit INPUT, ``signal_dir=SOUTH``): transparent when ``lock = 0``
+    - ``lock`` (1-bit INPUT, ``signal_dir=SOUTH``): freezes ``q`` when ``1``
+    - ``q`` (``width``-bit OUTPUT, ``signal_dir=SOUTH``)
+    - ``locked`` (optional 1-bit OUTPUT, ``signal_dir=SOUTH``): rises after all bits lock
+    """
+    if width < 1:
+        raise ValueError(f"dense_binary_latch requires width >= 1, got {width}")
+    if width <= 16:
+        return _build_latch_slice(width, expose_locked=expose_locked)
+
+    m = Module(f"dense_latch_{width}")
+    chunks = [min(16, width - i) for i in range(0, width, 16)]
+    d_pos: list[Vec3] = []
+    q_pos: list[Vec3] = []
+    tap_xs: list[int] = []
+    last_inst = None
+    for idx, cw in enumerate(chunks):
+        inst = m.place(
+            _build_latch_slice(cw, expose_locked=(expose_locked and idx == len(chunks) - 1)),
+            at=(6 * idx, 0, 0),
+            name=f"slice{idx}",
+        )
+        last_inst = inst
+        d_pos.extend(inst.bus_positions("d"))
+        q_pos.extend(inst.bus_positions("q"))
+        tap_xs.append(inst.port_pos("lock").x)
+        m.allow_net_coupling("lock_bus", f"slice{idx}.lock_in")
+
+    # Shared North lock rail at z = -3, y = 1 (leaves z = -1/-2 clear for slice d[0] drivers).
+    x_first, x_last = tap_xs[0], tap_xs[-1]
+    x_entry = (x_first + x_last) // 2 if len(tap_xs) == 2 else x_first
+    m.set_block((x_entry, 0, -4), Block.solid(), allow_shared_solid=True)
+    m.set_block((x_entry, 1, -4), Block.repeater(Direction.SOUTH, delay=1), net="lock_bus")
+    tap_set = set(tap_xs)
+    dist = 0
+    for x in range(x_first, x_last + 1):
+        m.set_block((x, 0, -3), Block.solid(), allow_shared_solid=True)
+        if len(tap_xs) > 2 and x not in tap_set and dist >= 9 and x < x_last:
+            m.set_block((x, 1, -3), Block.repeater(Direction.EAST, delay=1), net="lock_bus")
+            dist = 0
+        else:
+            m.set_block((x, 1, -3), Block.dust(), net="lock_bus")
+            dist += 1
+    for xt in tap_xs:
+        m.set_block((xt, 0, -2), Block.solid(), allow_shared_solid=True)
+        m.set_block((xt, 1, -2), Block.repeater(Direction.SOUTH, delay=1), net="lock_bus")
+
+    m.add_bus("d", d_pos, PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    m.add_port("lock", Vec3(x_entry, 1, -4), PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    m.add_bus("q", q_pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    if expose_locked and last_inst is not None:
+        m.add_port("locked", last_inst.port_pos("locked"), PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     return m
 
 
@@ -280,18 +338,7 @@ def _place_reg_ctrl_underbase(m: Module, *, has_reset: bool) -> tuple[Vec3, Vec3
     return Vec3(-3, 1, 3), we_pos, rst_pos
 
 
-def build_dense_binary_register(width: int, *, has_reset: bool = True) -> Module:
-    """Build an ultra-dense 3D vertical-stack rising-edge master-slave binary register (1..16 bits).
-
-    - ``d`` (``width``-bit INPUT, ``signal_dir=SOUTH``)
-    - ``clk`` (1-bit INPUT, ``signal_dir=EAST``)
-    - ``we`` (1-bit INPUT, ``signal_dir=WEST``)
-    - ``rst`` (1-bit INPUT, ``signal_dir=WEST``, when ``has_reset=True``): synchronous clear-to-0
-    - ``q`` (``width``-bit OUTPUT, ``signal_dir=SOUTH``)
-    """
-    if not (1 <= width <= 16):
-        raise ValueError(f"dense_binary_register supports width in 1..16, got {width}")
-
+def _build_register_slice(width: int, *, has_reset: bool) -> Module:
     m = Module(f"dense_reg_{width}" + ("_rst" if has_reset else ""))
     num_rows = (width + 1) // 2
 
@@ -326,7 +373,6 @@ def build_dense_binary_register(width: int, *, has_reset: bool = True) -> Module
             m.allow_net_coupling(mnet, qnet)
             m.allow_net_coupling("nw_lock", qnet)
 
-            # Side repeaters into reset comparator (z=1), master lock (z=4), slave lock (z=7)
             if has_reset:
                 m.set_block((xl, yr - 1, 1), Block.glass())
                 m.set_block((xl, yr, 1), Block.repeater(ldir, delay=1), net="rst_sp")
@@ -335,7 +381,6 @@ def build_dense_binary_register(width: int, *, has_reset: bool = True) -> Module
             m.set_block((xl, yr - 1, 7), Block.glass())
             m.set_block((xl, yr, 7), Block.repeater(ldir, delay=1), net="nw_lock")
 
-            # Data path along z = 0..8
             for zz in range(9):
                 m.set_block((xb, yr - 1, zz), Block.glass())
             m.set_block((xb, yr, 0), Block.repeater(Direction.SOUTH, delay=1), net=dnet)
@@ -363,6 +408,111 @@ def build_dense_binary_register(width: int, *, has_reset: bool = True) -> Module
     m.add_port("we", we_pos, PortDirection.INPUT, signal_dir=Direction.WEST)
     if rst_pos is not None:
         m.add_port("rst", rst_pos, PortDirection.INPUT, signal_dir=Direction.WEST)
+    m.add_bus("q", q_pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
+    return m
+
+
+def _place_under_rail(
+    m: Module,
+    *,
+    tap_xs: list[int],
+    z_rail: int,
+    z_dir: Direction,
+    net: str,
+    target_nets: list[str],
+) -> tuple[Vec3, Direction]:
+    """Run a ``y = -2`` control rail under tiled register slices and climb +3 Y to ``y = 1``."""
+    x_first, x_last = tap_xs[0], tap_xs[-1]
+    if len(tap_xs) == 2 and (x_last - x_first) <= 16:
+        x_entry = (x_first + x_last) // 2
+        entry_dir = z_dir
+        entry = Vec3(x_entry, -2, z_rail - z_dir.dz)
+        m.set_block(entry.down(), Block.glass())
+        m.set_block(entry, Block.repeater(entry_dir, delay=1), net=net)
+        for x in range(x_first, x_last + 1):
+            m.set_block((x, -3, z_rail), Block.glass())
+            m.set_block((x, -2, z_rail), Block.dust(), net=net)
+    else:
+        entry_dir = Direction.EAST
+        entry = Vec3(x_first - 1, -2, z_rail)
+        m.set_block(entry.down(), Block.glass())
+        m.set_block(entry, Block.repeater(Direction.EAST, delay=1), net=net)
+        tap_set = set(tap_xs)
+        dist = 0
+        for x in range(x_first, x_last + 1):
+            m.set_block((x, -3, z_rail), Block.glass())
+            if x not in tap_set and dist >= 9 and x < x_last:
+                m.set_block((x, -2, z_rail), Block.repeater(Direction.EAST, delay=1), net=net)
+                dist = 0
+            else:
+                m.set_block((x, -2, z_rail), Block.dust(), net=net)
+                dist += 1
+
+    for xt, tnet in zip(tap_xs, target_nets, strict=True):
+        for step in (1, 2, 3):
+            pos = Vec3(xt, -2 + step, z_rail + step * z_dir.dz)
+            m.set_block(pos.down(), Block.glass())
+            m.set_block(pos, Block.dust(), net=net)
+        m.allow_net_coupling(net, tnet)
+    return entry, entry_dir
+
+
+def build_dense_binary_register(width: int, *, has_reset: bool = True) -> Module:
+    """Build an ultra-dense 3D vertical-stack rising-edge master-slave binary register (width >= 1).
+
+    Widths up to 16 fit inside one column; wider registers (such as 32-bit RV32I PC/IO)
+    tile 16-bit slices along X at pitch 14 with zero-skew under-floor control rails.
+    """
+    if width < 1:
+        raise ValueError(f"dense_binary_register requires width >= 1, got {width}")
+    if width <= 16:
+        return _build_register_slice(width, has_reset=has_reset)
+
+    m = Module(f"dense_reg_{width}" + ("_rst" if has_reset else ""))
+    chunks = [min(16, width - i) for i in range(0, width, 16)]
+    d_pos: list[Vec3] = []
+    q_pos: list[Vec3] = []
+    clk_xs, we_xs, rst_xs = [], [], []
+    clk_nets, we_nets, rst_nets = [], [], []
+    for idx, cw in enumerate(chunks):
+        inst = m.place(_build_register_slice(cw, has_reset=has_reset), at=(15 * idx, 0, 0), name=f"slice{idx}")
+        d_pos.extend(inst.bus_positions("d"))
+        q_pos.extend(inst.bus_positions("q"))
+        clk_p = inst.port_pos("clk")
+        # Buffer clk one block West of slice.clk so clk_bus climb stays clear of slice.clk_in dust at z=4.
+        m.set_block((clk_p.x - 1, 0, clk_p.z), Block.glass())
+        m.set_block((clk_p.x - 1, 1, clk_p.z), Block.repeater(Direction.EAST, delay=1), net="clk_bus")
+        clk_xs.append(clk_p.x - 2)
+        we_p = inst.port_pos("we")
+        # Isolate we_bus from slice.rst_in at (we.x + 1, 1, 7) with a West-facing repeater at (we.x + 1, 1, 8).
+        m.set_block((we_p.x + 1, 0, we_p.z), Block.glass())
+        m.set_block((we_p.x + 1, 1, we_p.z), Block.repeater(Direction.WEST, delay=1), net="we_bus")
+        we_xs.append(we_p.x + 2)
+        clk_nets.append(f"slice{idx}.clk_in")
+        we_nets.append(f"slice{idx}.we_in")
+        if has_reset:
+            rst_xs.append(inst.port_pos("rst").x + 1)
+            rst_nets.append(f"slice{idx}.rst_in")
+
+    clk_pos, clk_dir = _place_under_rail(
+        m, tap_xs=clk_xs, z_rail=6, z_dir=Direction.NORTH, net="clk_bus", target_nets=clk_nets
+    )
+    we_pos, we_dir = _place_under_rail(
+        m, tap_xs=we_xs, z_rail=11, z_dir=Direction.NORTH, net="we_bus", target_nets=we_nets
+    )
+    rst_pos_dir = (
+        _place_under_rail(
+            m, tap_xs=rst_xs, z_rail=-3, z_dir=Direction.SOUTH, net="rst_bus", target_nets=rst_nets
+        )
+        if has_reset
+        else None
+    )
+
+    m.add_bus("d", d_pos, PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    m.add_port("clk", clk_pos, PortDirection.INPUT, signal_dir=clk_dir)
+    m.add_port("we", we_pos, PortDirection.INPUT, signal_dir=we_dir)
+    if rst_pos_dir is not None:
+        m.add_port("rst", rst_pos_dir[0], PortDirection.INPUT, signal_dir=rst_pos_dir[1])
     m.add_bus("q", q_pos, PortDirection.OUTPUT, signal_dir=Direction.SOUTH)
     return m
 

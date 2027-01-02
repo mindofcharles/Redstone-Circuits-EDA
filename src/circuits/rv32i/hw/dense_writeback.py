@@ -12,7 +12,7 @@ from rsceda.hdl.routing import place_rising_trace
 from rsceda.sim.types import Block, Direction, Vec3
 
 
-def _place_commit_lane(m: Module, release: MacroPin, clock: MacroPin) -> None:
+def _place_commit_lane(m: Module, release: MacroPin, clock: MacroPin) -> MacroPin:
     """Carry the last lock tap over the data lanes to the register-file clock."""
     net = "commit_line"
     start = release.pos
@@ -27,9 +27,14 @@ def _place_commit_lane(m: Module, release: MacroPin, clock: MacroPin) -> None:
         m.set_block(ledge.down(), Block.solid(), net=net)
     path.extend((step, step.down().offset(Direction.EAST), rear))
     place_rising_trace(m, path, net=net)
+    tap = crest.offset(Direction.EAST)
+    m.set_block(tap.down(), Block.glass())
+    m.set_block(tap, Block.repeater(Direction.EAST), net="commit_out")
+    m.allow_net_coupling(net, "commit_out")
     for pin in (release, clock):
         if pin.cell_net is not None:
             m.allow_net_coupling(net, pin.cell_net)
+    return MacroPin(tap, Direction.EAST, "commit_out")
 
 
 def build_rv32i_dense_writeback() -> Module:
@@ -65,7 +70,7 @@ def build_rv32i_dense_writeback() -> Module:
             if pin.cell_net is not None:
                 m.allow_net_coupling(net, pin.cell_net)
 
-    _place_commit_lane(m, MacroPin.from_port(mux, "commit", m), MacroPin.from_port(lanes, "clk", m))
+    commit = _place_commit_lane(m, MacroPin.from_port(mux, "commit", m), MacroPin.from_port(lanes, "clk", m))
     for inst, name, alias in (
         (rf, "raddr1", "rs1"), (rf, "raddr2", "rs2"), (rf, "waddr", "rd"),
         (rf, "rdata1", "rdata1"), (rf, "rdata2", "rdata2"),
@@ -76,6 +81,7 @@ def build_rv32i_dense_writeback() -> Module:
         m.add_bus(alias, bus.positions, bus.direction, signal_dir=bus.signal_dir)
     m.add_port("lock", mux.port_pos("lock"), PortDirection.INPUT, signal_dir=Direction.EAST)
     m.add_port("write_enable", rf.port_pos("we"), PortDirection.INPUT, signal_dir=Direction.SOUTH)
+    m.add_port("commit", commit.pos, PortDirection.OUTPUT, signal_dir=commit.signal_dir)
     return m
 
 

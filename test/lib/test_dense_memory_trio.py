@@ -13,6 +13,8 @@ from circuits.lib.arithmetic import (
     build_dense_alu_core,
     build_dense_barrel_shifter,
     build_dense_incrementer,
+    build_folded_adder32,
+    build_folded_incrementer,
 )
 from circuits.lib.mux import build_dense_mux
 from circuits.lib.memory import (
@@ -281,6 +283,70 @@ class TestDenseDatapathBuildingBlocks(unittest.TestCase):
         rtb.write("rst", 0)
         rtb.run_until_stable(max_gt=200)
         self.assertEqual(rtb.read("q"), 0)
+
+    def test_dense_32bit_latch_register_adder_and_incrementer(self) -> None:
+        lat = build_dense_binary_latch(32)
+        ltb = CircuitHarness.for_module(lat, validate=True, verify_crosstalk=True)
+        try:
+            ltb.write("lock", 0)
+            ltb.write("d", 0xCAFEBABE)
+            ltb.run_until_stable(max_gt=250)
+            self.assertEqual(ltb.read("q"), 0xCAFEBABE)
+            ltb.write("lock", 1)
+            ltb.run_until_stable(max_gt=250)
+            ltb.write("d", 0x12345678)
+            ltb.run_until_stable(max_gt=250)
+            self.assertEqual(ltb.read("q"), 0xCAFEBABE)
+        finally:
+            ltb.sim.close()
+
+        reg = build_dense_binary_register(32, has_reset=True)
+        rtb = CircuitHarness.for_module(reg, validate=True, verify_crosstalk=True)
+        try:
+            rtb.write("we", 1)
+            rtb.write("rst", 0)
+            rtb.write("d", 0x89ABCDEF)
+            _clock_pulse(rtb, max_gt=400)
+            self.assertEqual(rtb.read("q"), 0x89ABCDEF)
+            rtb.write("we", 0)
+            rtb.write("d", 0x01234567)
+            _clock_pulse(rtb, max_gt=400)
+            self.assertEqual(rtb.read("q"), 0x89ABCDEF)
+            rtb.write("rst", 1)
+            _clock_pulse(rtb, max_gt=400)
+            rtb.write("rst", 0)
+            rtb.run_until_stable(max_gt=250)
+            self.assertEqual(rtb.read("q"), 0)
+        finally:
+            rtb.sim.close()
+
+        add = build_folded_adder32()
+        atb = CircuitHarness.for_module(add, validate=True, verify_crosstalk=True)
+        try:
+            atb.verify_vectors(
+                [
+                    ({"a": a, "b": b, "cin": c}, {"sum": (a + b + c) & 0xFFFFFFFF, "cout": int(a + b + c >= (1 << 32))})
+                    for a, b, c in (
+                        (0, 0, 0),
+                        (0xFFFFFFFF, 1, 0),
+                        (0x12345678, 0x87654321, 1),
+                        (0x80000000, 0x7FFFFFFF, 1),
+                    )
+                ],
+                max_gt=800,
+            )
+        finally:
+            atb.sim.close()
+
+        inc = build_folded_incrementer(30)
+        itb = CircuitHarness.for_module(inc, validate=True, verify_crosstalk=True)
+        try:
+            itb.verify_vectors(
+                [({"a": v}, {"sum": (v + 1) & 0x3FFFFFFF}) for v in (0, 1, 0x7FFF, 0x8000, 0x3FFFFFFF, 0x20007FFF)],
+                max_gt=600,
+            )
+        finally:
+            itb.sim.close()
 
     def test_dense_mux_2_3_4_8(self) -> None:
         for n in (2, 3, 4, 8):

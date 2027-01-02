@@ -8,7 +8,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from circuits.lib.legacy.arithmetic import build_alu
+from circuits.lib.arithmetic import build_dense_alu
 from rsceda.export.anvil import (
     MC_DATA_VERSION,
     MC_VERSION_NAME,
@@ -238,15 +238,15 @@ class TestAnvilExporter1211(unittest.TestCase):
 
         sim.close()
 
-    def test_alu4_live_settled_export_and_module_coloring(self) -> None:
-        """Export wrapped live-settled ALU(4) and verify 5-bit palette packing & module colors."""
+    def test_dense_alu8_live_settled_export_and_module_coloring(self) -> None:
+        """Export wrapped live-settled dense ALU(8) and verify palette packing & module colors."""
         mod = wrap_module_for_minecraft(
-            build_alu(4), attach_input_levers=True, attach_output_lamps=True
+            build_dense_alu(8), attach_input_levers=True, attach_output_lamps=True
         )
         world = mod.to_world(validate=True)
         sim = Simulator(world, validate=False)
         sim.run_until_stable()
-        # Drive ADD(5, 3) = 8 on the levers before exporting!
+        # Drive ADD(5, 3) = 8 on the levers before exporting.
         for i, pos in enumerate(mod.buses["a"].positions):
             sim.set_lever(pos, bool((5 >> i) & 1))
         for i, pos in enumerate(mod.buses["b"].positions):
@@ -254,31 +254,32 @@ class TestAnvilExporter1211(unittest.TestCase):
         sim.run_until_stable()
 
         with tempfile.TemporaryDirectory() as td:
-            save_dir = Path(td) / "ALU4"
+            save_dir = Path(td) / "ALU8"
             stats = export_world_to_anvil(
                 mod,
                 save_dir,
-                level_name="ALU4 Live Test",
+                level_name="Dense ALU8 Live Test",
                 y_offset=64,
                 simulator=sim,
                 color_by_module=True,
                 full_bright=True,
             )
-            self.assertGreater(stats.blocks_exported, 5_000)
-            self.assertGreater(stats.chunks_written, 10)
+            self.assertGreater(stats.blocks_exported, 3_000)
+            self.assertGreater(stats.chunks_written, 4)
             self.assertTrue((save_dir / "level.dat").is_file())
 
-            # Verify output lamp for result[3] (bit 3 = 1 for 5+3=8) is lit in the .mca file!
-            r3 = mod.buses["result"].positions[3]
-            lamp3 = r3.offset(Direction.EAST, 2)
+            # Verify output lamp for result[3] (bit 3 = 1 for 5+3=8) is lit in the .mca file.
+            res_bus = mod.buses["result"]
+            r3 = res_bus.positions[3]
+            lamp3 = r3.offset(res_bus.bit_signal_dir(3), 2)
             chunk = _read_chunk_from_mca(save_dir, lamp3.x >> 4, lamp3.z >> 4)
             name, props = _read_block_from_chunk(chunk, lamp3.x, lamp3.y + 64, lamp3.z)
             self.assertEqual(name, "minecraft:redstone_lamp")
             self.assertEqual(props["lit"], "true")
 
-            # Verify result[0] lamp (bit 0 = 0 for 8) is unlit!
-            r0 = mod.buses["result"].positions[0]
-            lamp0 = r0.offset(Direction.EAST, 2)
+            # Verify result[0] lamp (bit 0 = 0 for 8) is unlit.
+            r0 = res_bus.positions[0]
+            lamp0 = r0.offset(res_bus.bit_signal_dir(0), 2)
             chunk0 = _read_chunk_from_mca(save_dir, lamp0.x >> 4, lamp0.z >> 4)
             name0, props0 = _read_block_from_chunk(chunk0, lamp0.x, lamp0.y + 64, lamp0.z)
             self.assertEqual(name0, "minecraft:redstone_lamp")

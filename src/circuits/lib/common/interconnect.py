@@ -60,7 +60,7 @@ def _resolve_crossbar_layout(layout: Any) -> tuple[int, bool]:
         )
     if hasattr(layout, "crossbar_col_pitch") and hasattr(layout, "crossbar_pack"):
         return int(layout.crossbar_col_pitch), bool(layout.crossbar_pack)
-    raise TypeError(f"Expected LayoutConfig, str, or None; got {type(layout).__name__}")
+    raise TypeError(f"Expected str or None for layout; got {type(layout).__name__}")
 
 
 def build_crossbar(

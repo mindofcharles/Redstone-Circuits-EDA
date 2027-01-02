@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from circuits.lib.mux import build_dense_mux
 from circuits.lib.tech import DEFAULT_TECH
 from circuits.rv32i.hw.dense_writeback import build_rv32i_dense_writeback
@@ -103,6 +105,7 @@ def _export_bus(m: Module, name: str, pins: list[MacroPin], direction: PortDirec
     m.add_bus(name, [pin.pos for pin in pins], direction, signal_dirs=[pin.signal_dir for pin in pins])
 
 
+@lru_cache(maxsize=1)
 def build_rv32i_dense_execute() -> Module:
     """Build the 32-bit execution and writeback stage with a hardwired x0.
 
@@ -151,7 +154,7 @@ def build_rv32i_dense_execute() -> Module:
     _export_bus(m, "store_data", store, PortDirection.OUTPUT)
     for inst, name, alias in (
         (registers, "lock", "lock"), (registers, "write_enable", "write_enable"),
-        (mux_b, "sel", "alu_b_sel"), (alu, "zero", "zero"),
+        (registers, "commit", "commit"), (mux_b, "sel", "alu_b_sel"), (alu, "zero", "zero"),
     ):
         port = inst.port(name)
         m.add_port(alias, port.pos, port.direction, signal_dir=port.signal_dir)

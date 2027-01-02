@@ -7,6 +7,7 @@ from typing import Callable, Mapping, Sequence
 
 from circuits.lib.arithmetic.dense_adder import build_dense_adder
 from circuits.lib.arithmetic.dense_alu import build_dense_alu
+from circuits.lib.arithmetic.folded_adder import build_folded_adder32
 from circuits.lib.contracts import (
     AdderSpec,
     AluSpec,
@@ -290,6 +291,8 @@ class DenseTech(CircuitTech):
         return build_dense_binary_rom(words, width, banks=eff_banks)
 
     def _build_adder(self, width: int) -> Module:
+        if width == 32:
+            return build_folded_adder32()
         return build_dense_adder(width)
 
     def _build_alu(self, width: int) -> Module:

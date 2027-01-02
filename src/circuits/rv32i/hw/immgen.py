@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from circuits.lib.legacy.memory import build_rom
+from functools import lru_cache
+
 from circuits.rv32i.hw.slice_mux import (
     SliceGate,
     SliceShift,
-    attach_aligned_enable_rom,
+    attach_dense_enable_rom,
     build_vertical_gate_and_merge,
     build_vertical_input_stage,
 )
@@ -60,6 +61,7 @@ def _build_enable_rom_words() -> list[int]:
     return words
 
 
+@lru_cache(maxsize=1)
 def build_rv32i_immgen() -> Module:
     """Build compact 3D Redstone RV32I 5-format immediate generator.
 
@@ -76,22 +78,17 @@ def build_rv32i_immgen() -> Module:
     # align with imm[12..31] on Floor 0 with ZERO Z-shift!
     shifts: list[SliceShift] = []
 
-    # Floor 1 (y = 5):
-    # - inst[7..11] -> imm[0..4] (S/SB)
-    # - inst[31]    -> imm[11..30] (IS / ISB / notU sign extension)
+    # Floor 1 (y = 5): inst[7..11] -> imm[0..4] (S/SB), inst[31] -> imm[11..30] (sign extension)
     for k in range(5):
         shifts.append(SliceShift(1, 7 + k, (k,), f"ig_f1_s{k}"))
     shifts.append(SliceShift(1, 31, tuple(range(11, 31)), "ig_f1_sign"))
 
-    # Floor 2 (y = 9):
-    # - inst[20]     -> imm[0] (I) and imm[11] (J)
-    # - inst[21..30] -> imm[1..10] (IJ / notU)
+    # Floor 2 (y = 9): inst[20] -> imm[0, 11], inst[21..30] -> imm[1..10]
     shifts.append(SliceShift(2, 20, (0, 11), "ig_f2_i0"))
     for k in range(1, 11):
         shifts.append(SliceShift(2, 20 + k, (k,), f"ig_f2_i{k}"))
 
-    # Floor 3 (y = 13):
-    # - inst[7] -> imm[11] (B)
+    # Floor 3 (y = 13): inst[7] -> imm[11] (B)
     shifts.append(SliceShift(3, 7, (11,), "ig_f3_b11"))
 
     in_pos, f_nets, x_shift_end = build_vertical_input_stage(
@@ -104,29 +101,22 @@ def build_rv32i_immgen() -> Module:
     )
 
     gates: list[SliceGate] = []
-    # Bit 0: I (Floor 2, inst[20]) or S (Floor 1, inst[7])
     gates.append(SliceGate(1, 0, f_nets[(1, 0)], _COL_S))
     gates.append(SliceGate(2, 0, f_nets[(2, 0)], _COL_I))
-    # Bits 1..4: SB (Floor 1, inst[8..11]) or IJ (Floor 2, inst[21..24])
     for k in range(1, 5):
         gates.append(SliceGate(1, k, f_nets[(1, k)], _COL_SB))
         gates.append(SliceGate(2, k, f_nets[(2, k)], _COL_IJ))
-    # Bits 5..10: notU (Floor 2, inst[25..30])
     for k in range(5, 11):
         gates.append(SliceGate(2, k, f_nets[(2, k)], _COL_NOT_U))
-    # Bit 11: IS (Floor 1, inst[31]), J (Floor 2, inst[20]), B (Floor 3, inst[7])
     gates.append(SliceGate(1, 11, f_nets[(1, 11)], _COL_IS))
     gates.append(SliceGate(2, 11, f_nets[(2, 11)], _COL_J))
     gates.append(SliceGate(3, 11, f_nets[(3, 11)], _COL_B))
-    # Bits 12..19: UJ (Floor 0, inst[k]) or ISB (Floor 1, inst[31])
     for k in range(12, 20):
         gates.append(SliceGate(0, k, f_nets[(0, k)], _COL_UJ))
         gates.append(SliceGate(1, k, f_nets[(1, k)], _COL_ISB))
-    # Bits 20..30: U (Floor 0, inst[k]) or notU (Floor 1, inst[31])
     for k in range(20, 31):
         gates.append(SliceGate(0, k, f_nets[(0, k)], _COL_U))
         gates.append(SliceGate(1, k, f_nets[(1, k)], _COL_NOT_U))
-    # Bit 31: always inst[31] (Floor 0, ungated)
     gates.append(SliceGate(0, 31, f_nets[(0, 31)], None))
 
     en_col_xs, out_positions, _ = build_vertical_gate_and_merge(
@@ -139,14 +129,13 @@ def build_rv32i_immgen() -> Module:
         pitch=4,
     )
 
-    rom_unit = build_rom(_build_enable_rom_words(), width=_NUM_COLS, col_pitch=4)
-    rom_addr = attach_aligned_enable_rom(
+    rom_addr = attach_dense_enable_rom(
         m,
-        rom_unit=rom_unit,
+        words=_build_enable_rom_words(),
         en_col_xs=en_col_xs,
         prefix="ig",
         rom_name="fmt_rom",
-        z_rom_out=-10,
+        z_rom_south=-13,
     )
 
     m.add_bus("inst_hi", in_pos, PortDirection.INPUT, signal_dir=Direction.EAST)

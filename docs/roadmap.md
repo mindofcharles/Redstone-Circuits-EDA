@@ -12,22 +12,11 @@ This document tracks planned engineering enhancements for the `rsceda` simulator
 - The indirect-jump bus, sequential address split, and branch-adder return use fixed lanes in the result assembly.
 - Shorten the remaining routed tails from the result taps to writeback and the RAM address.
 
-## Phase 5: Dense `RV32I` Migration and `legacy/` Retirement
+## Completed: Dense `RV32I` Migration and `legacy/` Retirement
 
-With `RedCore-8`, `DenseTech`, `MacroFlow`, automatic three-dimensional macro placement (`place_macros_3d`), and mixed HDL (`Design`) established, `RV32I` is the only remaining consumer of `circuits.lib.legacy`.
+Phase 5 migrated the 32-bit `RV32I` processor (`circuits.rv32i`) onto the unified `DenseTech + MacroFlow` architecture with `density="dense" | "spacious"`, passing the full Clang/LLD/QEMU bare-metal C hardware suite (`357 x 115 x 428`, `17.57M` voxels, `644,987` blocks, `451` cycles) and retiring `circuits/lib/legacy/`, legacy RV32I stages, and `rsceda/hdl/floorplan*.py`.
 
-- **32-Bit Dense Datapath Primitives** include the ten-operation ALU, the five-stage barrel shifter, and the four-lane byte-masked word RAM.
-  The arithmetic core now uses four eight-bit stacks with fixed carry links between bytes.
-  The `32 x 32` dense register file passes all 1,024 simultaneous read-address combinations and accepts writes through the folded data and clock lanes.
-- **Dense Execution and Writeback** connects the two register reads, operand selectors, folded ALU, and lockable writeback multiplexer in `build_rv32i_dense_execute`.
-  The stage exposes the ALU result, zero flag, and raw store data for the processor interconnect.
-- **Dense Memory Datapath** connects the byte-masked RAM to the RV32I store and load aligners in `build_rv32i_dense_memory`.
-  The `build_rv32i_dense_memory_map` stage adds address decoding, memory-mapped store strobes, and optional read-only data behind the same load aligner.
-- **Dense Load and Store Integration** uses `build_rv32i_dense_datapath` to join execution and memory.
-  The integration test passes stores and loads through the complete address, data, and register writeback paths.
-- **Hierarchical Dense `RV32I` Assembly**: Rebuild `circuits.rv32i.hw` on `DenseTech + MacroFlow` with `density="dense" | "spacious"` support while passing all existing Clang/LLD/QEMU bare-metal C hardware tests.
-  The instruction fetch, next-PC, instruction decode, and shared commit timing still need to be integrated with the dense datapath.
-- **Legacy Cleanup**: Retire `circuits/lib/legacy/` and legacy floorplanning helpers once `RV32I` runs natively on the unified dense stack.
+All active processors (`RedCore-8` and `RV32I`), standard library macros (`circuits.lib`), and CLI targets now share one unified `DenseTech + MacroFlow` stack.
 
 ## Static Signal-Graph Compiler Acceleration
 

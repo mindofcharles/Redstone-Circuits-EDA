@@ -122,8 +122,6 @@ tb.run_until_stable()
 assert tb.read("result") == 0x50
 ```
 
-Legacy `LayoutConfig`-based components retained temporarily for `RV32I` live under `circuits.lib.legacy`.
-
 ## Exporting an HDL Module to Minecraft
 
 Wrap a lever-free `Module` with physical levers and Redstone lamps using `wrap_module_for_minecraft()`, optionally settle initial states in `Simulator`, and write the Anvil world with `export_world_to_anvil()`.

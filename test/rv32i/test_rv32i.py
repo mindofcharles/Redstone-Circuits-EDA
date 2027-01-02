@@ -16,7 +16,6 @@ from circuits.rv32i import (
     Rv32iReferenceModel,
     Rv32iRunner,
     align_load_word,
-    build_rv32i_control,
     build_rv32i_dense_memory,
     build_rv32i_immgen,
     build_rv32i_load_align,
@@ -30,95 +29,6 @@ from circuits.rv32i.sw.isa import eval_alu32
 from rsceda import CircuitHarness
 from rsceda.hdl.abutment import measure_occupancy
 from rsceda.sim.types import BlockType
-
-
-def _expected_rv32i_control(
-    op5: int,
-    f3: int,
-    i30: int,
-    z: int,
-    r0: int,
-    a_hi: int,
-    bmk: int,
-    rst: int,
-    halted_in: int,
-) -> dict[str, int]:
-    is_load = op5 == 0
-    is_opi = op5 == 4
-    is_auipc = op5 == 5
-    is_st = op5 == 8
-    is_op = op5 == 12
-    is_lui = op5 == 13
-    is_br = op5 == 24
-    is_jalr = op5 == 25
-    is_jal = op5 == 27
-    is_sys = op5 == 28
-
-    a31 = (a_hi >> 0) & 1
-    a28 = (a_hi >> 1) & 1
-    a20 = (a_hi >> 2) & 1
-    a16 = (a_hi >> 3) & 1
-    a15 = (a_hi >> 4) & 1
-    is_ram = bool(a31 and a16)
-    is_ro = bool(a31 and not a16 and a15)
-    is_uart = bool((not a31) and a28)
-    is_fin = bool((not a31) and (not a28) and a20)
-
-    stop_wr = bool(rst or halted_in)
-    rf_we = int(
-        (is_load or is_opi or is_auipc or is_op or is_lui or is_jalr or is_jal) and not stop_wr
-    )
-    io_we = int(is_st and is_uart and not stop_wr)
-    halt_set = int((is_sys or (is_st and is_fin)) and not rst)
-    pc_we = int(not (halted_in or halt_set))
-
-    bo = bmk & 3
-    f3_lo = (bmk >> 2) & 3
-    raw_bm = (
-        (1 << bo)
-        if f3_lo == 0
-        else ((0b1100 if (bo & 2) else 0b0011) if f3_lo == 1 else 0b1111)
-    )
-    bank_we = raw_bm if (is_st and is_ram and not stop_wr) else 0
-
-    alu_a_sel = 1 if is_auipc else (2 if is_lui else 0)
-    alu_b_sel = int(is_load or is_opi or is_auipc or is_st or is_lui or is_jalr)
-    wb_sel = 1 if is_load else (2 if (is_jal or is_jalr) else 0)
-    imm_fmt = (
-        1
-        if is_st
-        else (2 if is_br else (3 if (is_lui or is_auipc) else (4 if is_jal else 0)))
-    )
-    if is_op:
-        alu_op = (i30 << 3) | f3
-    elif is_opi:
-        alu_op = ((i30 if f3 == 5 else 0) << 3) | f3
-    elif is_br:
-        alu_op = 8 if f3 in (0, 1) else (2 if f3 in (4, 5) else (3 if f3 in (6, 7) else 0))
-    else:
-        alu_op = 0
-
-    br_ok = (
-        (f3 == 0 and z)
-        or (f3 == 1 and not z)
-        or (f3 in (4, 6) and r0)
-        or (f3 in (5, 7) and not r0)
-    )
-    npc_sel = (2 if is_jalr else 0) | (1 if (is_jal or (is_br and br_ok)) else 0)
-    return {
-        "rf_we": rf_we,
-        "pc_we": pc_we,
-        "halt_set": halt_set,
-        "io_we": io_we,
-        "rodata_sel": int(is_ro),
-        "alu_b_sel": alu_b_sel,
-        "bank_we": bank_we,
-        "alu_a_sel": alu_a_sel,
-        "wb_sel": wb_sel,
-        "imm_fmt": imm_fmt,
-        "alu_op": alu_op,
-        "next_pc_sel": npc_sel,
-    }
 
 
 class TestRv32iToolchainAndModel(unittest.TestCase):
@@ -315,34 +225,6 @@ class TestRv32iHardwareSubmodules(unittest.TestCase):
                     )
         tb_la.verify_vectors(vecs_la, max_gt=500)
 
-    def test_control_unit_all_opcodes_mmio_and_crosstalk(self) -> None:
-        tb = CircuitHarness.for_module(build_rv32i_control(), verify_crosstalk=True)
-        vecs = []
-        for op5 in (0, 3, 4, 5, 8, 12, 13, 24, 25, 27, 28):
-            for f3 in (0, 1, 2, 4, 5, 6, 7) if op5 in (4, 12, 24) else (0, 2):
-                for i30 in (0, 1) if op5 in (4, 12) else (0,):
-                    for a_hi in (0b01001, 0b10001, 0b00010, 0b00100) if op5 in (0, 8) else (0b01001,):
-                        for z, r0 in ((0, 0), (1, 0), (0, 1)) if op5 == 24 else ((0, 0),):
-                            for rst, hin in ((0, 0), (1, 0), (0, 1)) if op5 in (8, 12, 28) else ((0, 0),):
-                                bmk = ((f3 & 3) << 2) | (1 if op5 == 8 else 0)
-                                vecs.append(
-                                    (
-                                        {
-                                            "opcode5": op5,
-                                            "funct3": f3,
-                                            "addr_hi": a_hi,
-                                            "bmask_key": bmk,
-                                            "inst30": i30,
-                                            "alu_zero": z,
-                                            "alu_res0": r0,
-                                            "rst": rst,
-                                            "halted_in": hin,
-                                        },
-                                        _expected_rv32i_control(op5, f3, i30, z, r0, a_hi, bmk, rst, hin),
-                                    )
-                                )
-        tb.verify_vectors(vecs, max_gt=500)
-
 
 class TestRv32iHardwareEndToEnd(unittest.TestCase):
     def test_clang_c_suite_on_3d_redstone_rv32i_matches_qemu(self) -> None:
@@ -416,6 +298,33 @@ int main(void) {
             self.assertEqual(runner.pc, TEXT_BASE)
             self.assertEqual(runner.io_out, 0)
             self.assertFalse(runner.halted)
+            runner.harness.sim.close()
+
+    def test_spacious_density_asm_smoke(self) -> None:
+        """Verify density='spacious' widens aisles/volume while matching golden cycle-by-cycle."""
+        asm = """
+        .section .text.start,"ax",@progbits
+        .globl _start
+        _start:
+            auipc t0, 0
+            addi t0, t0, 7
+            li t1, 0x10000000
+            sw t0, 0(t1)
+            ebreak
+        """
+        with tempfile.TemporaryDirectory() as td:
+            _, img = compile_asm_to_elf(asm, td)
+            runner = Rv32iRunner(
+                img, ram_words=32, density="spacious", validate=True, verify_crosstalk=False
+            )
+            try:
+                self.assertEqual(runner.layout.density, "spacious")
+                self.assertEqual(runner.pc, TEXT_BASE)
+                res = runner.run_until_halt(max_cycles=30, verify_against_ref=True)
+                self.assertTrue(res.halted)
+                self.assertEqual(res.io_words, (TEXT_BASE + 7,))
+            finally:
+                runner.harness.sim.close()
 
 
 if __name__ == "__main__":

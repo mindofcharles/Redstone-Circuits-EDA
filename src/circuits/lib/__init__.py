@@ -7,6 +7,9 @@ from circuits.lib.arithmetic import (
     build_dense_alu_core,
     build_dense_barrel_shifter,
     build_dense_incrementer,
+    build_folded_adder32,
+    build_folded_alu_core32,
+    build_folded_incrementer,
 )
 from circuits.lib.common import (
     CrossbarResult,
@@ -95,6 +98,9 @@ __all__ = [
     "build_dense_incrementer",
     "build_dense_mux",
     "build_dense_word_ram",
+    "build_folded_adder32",
+    "build_folded_alu_core32",
+    "build_folded_incrementer",
     "build_hex_adc4",
     "build_hex_dac4",
     "build_nand_gate",

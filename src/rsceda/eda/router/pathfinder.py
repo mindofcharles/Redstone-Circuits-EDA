@@ -280,7 +280,7 @@ def _run_pathfinder_loop(
                 bad_pos.append(pos)
         return bad_nets, bad_pos
 
-    def _exact_verify_and_conflicts() -> tuple[set[str], list[tuple[Vec3, str]], int]:
+    def _exact_verify_and_conflicts() -> tuple[set[str], set[str], list[tuple[Vec3, str]], int]:
         m = Module("eda_verify_tmp")
         for pos, blk in fixed_blocks.items():
             m.set_block(pos, blk, net=fixed_nets.get(pos))
@@ -319,12 +319,14 @@ def _run_pathfinder_loop(
                                 ))
 
         bad_nets: set[str] = set()
+        all_xt_nets: set[str] = set()
         fb_pairs: list[tuple[Vec3, str]] = []
 
         for pi in place_issues:
             for p_chk in (pi.pos, pi.pos.down()):
                 for onet, _, _ in idx.routed_at.get(p_chk, ()):
                     bad_nets.add(onet)
+                    all_xt_nets.add(onet)
                     fb_pairs.append((p_chk, onet))
 
         for xi in xtalk_issues:
@@ -335,9 +337,9 @@ def _run_pathfinder_loop(
                     if rn_name in routed:
                         affected.append(rn_name)
                         fb_pairs.append((p_chk, rn_name))
+            all_xt_nets.update(affected)
             if repair_congestion and affected:
-                # Keep the wider tree in place so a local coupling does not
-                # force both nets to find new routes at the same time.
+                # Keep the wider tree in place unless crosstalk stalls on the same nets.
                 bad_nets.add(max(affected, key=lambda name: _net_span(spec_by_name[name])))
             else:
                 bad_nets.update(affected)
@@ -349,18 +351,22 @@ def _run_pathfinder_loop(
                 if m.get_block(ceil_p).kind is BlockType.SOLID:
                     cut_issues += 1
                     bad_nets.add(name)
+                    all_xt_nets.add(name)
                     fb_pairs.append((low_p, name))
                     for onet, ob, _ in idx.routed_at.get(ceil_p, ()):
                         if ob.kind is BlockType.SOLID:
                             bad_nets.add(onet)
+                            all_xt_nets.add(onet)
                             fb_pairs.append((ceil_p, onet))
 
-        return bad_nets, fb_pairs, len(place_issues) + len(xtalk_issues) + cut_issues
+        return bad_nets, all_xt_nets, fb_pairs, len(place_issues) + len(xtalk_issues) + cut_issues
 
     failed_nets: list[str] = []
     last_xtalk = 0
     iters_run = 0
     retry_anchor: str | None = None
+    prev_xt_sig: tuple[str, ...] | None = None
+    xtalk_stall = 0
 
     def _remove_route(name: str) -> None:
         old_rn = routed.pop(name, None)
@@ -389,7 +395,7 @@ def _run_pathfinder_loop(
                 rip_set.discard(retry_anchor)
             retry_anchor = None
             if not rip_set:
-                xt_nets, fb_pairs, total_issues = _exact_verify_and_conflicts()
+                xt_nets, all_xt_nets, fb_pairs, total_issues = _exact_verify_and_conflicts()
                 last_xtalk = total_issues
                 if total_issues == 0:
                     return RoutingResult(
@@ -403,10 +409,24 @@ def _run_pathfinder_loop(
                 for fp, fn in fb_pairs:
                     idx.bump_history(fp, 2.5)
                     idx.bump_feedback(fp, fn, 10.0, cap=36.0)
-                rip_set = xt_nets
+                xt_sig = tuple(sorted(all_xt_nets))
+                if xt_sig == prev_xt_sig:
+                    xtalk_stall += 1
+                else:
+                    prev_xt_sig = xt_sig
+                    xtalk_stall = 0
+                rip_set = set(all_xt_nets if xtalk_stall >= 2 else xt_nets)
+                if xtalk_stall >= 4 and xtalk_stall % 2 == 0 and len(rip_set) <= 6:
+                    for fp, _ in fb_pairs:
+                        for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+                            for onet, _, _ in idx.routed_at.get(Vec3(fp.x + dx, fp.y + dy, fp.z + dz), ()):
+                                rip_set.add(onet)
                 if repair_congestion:
                     repairing_crosstalk = True
                     pres_weight = max(pres_weight, 8.0)
+            else:
+                prev_xt_sig = None
+                xtalk_stall = 0
 
             if it >= 6 and it % 5 == 0 and len(rip_set) <= 4 and overlap_pos:
                 extra_nbrs: set[str] = set()
@@ -454,7 +474,7 @@ def _run_pathfinder_loop(
         if it == 1 and not failed_nets:
             overlap_nets, _ = _find_overlap_conflicts()
             if not overlap_nets:
-                xt_nets, fb_pairs, total_issues = _exact_verify_and_conflicts()
+                _, _, fb_pairs, total_issues = _exact_verify_and_conflicts()
                 last_xtalk = total_issues
                 if total_issues == 0:
                     return RoutingResult(
@@ -472,7 +492,7 @@ def _run_pathfinder_loop(
     if not failed_nets:
         overlap_nets, _ = _find_overlap_conflicts()
         if not overlap_nets:
-            _, _, total_issues = _exact_verify_and_conflicts()
+            _, _, _, total_issues = _exact_verify_and_conflicts()
             last_xtalk = total_issues
             if total_issues == 0:
                 return RoutingResult(
