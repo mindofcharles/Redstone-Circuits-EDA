@@ -31,7 +31,7 @@ from rsceda.hdl.keepout import horizontal_lever_keepout, io_keepout, output_lamp
 from rsceda.hdl.module import Module, PortDirection
 from rsceda.sim.types import Block, Direction, Vec3
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").is_file())
 
 
 @dataclass
